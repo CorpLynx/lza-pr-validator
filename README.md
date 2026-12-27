@@ -41,8 +41,7 @@ GitHub PR ──▶ GitHub Actions ──▶ S3 (config zip) ──▶ CodeBuild
 
 ```
 .
-├── lza-config-validator.yaml         # CloudFormation: infra for the validation engine
-├── buildspec.yml                     # Thin CodeBuild spec (delegates to the script)
+├── lza-config-validator.yaml         # CloudFormation: infra + inline CodeBuild buildspecs
 ├── scripts/
 │   └── validate-config-pr.sh         # 3-layer validation script (mirrors LZA prepare-stage.sh)
 ├── .github/workflows/validate-pr.yml # Example GitHub Actions workflow
@@ -62,15 +61,14 @@ GitHub PR ──▶ GitHub Actions ──▶ S3 (config zip) ──▶ CodeBuild
     └── service-control-policies/
 ```
 
-`lza-config-validator.yaml` is deployed once by the platform team. `buildspec.yml`, `scripts/`, and the workflow are the **distributable tooling** you copy into your real LZA configuration repository (where the config files live at the root). `example-config/` shows what that consumer repo looks like.
+`lza-config-validator.yaml` is deployed once by the platform team; the CodeBuild buildspec lives inline in that template, so no `buildspec.yml` is copied into consumer repositories. `scripts/` and the workflow are the **distributable tooling** you copy into your real LZA configuration repository (where the config files live at the root). `example-config/` shows what that consumer repo looks like.
 
 ## Components
 
 | File | Purpose |
 |------|---------|
-| `lza-config-validator.yaml` | CloudFormation: S3 buckets, CodeBuild projects, IAM roles, GitHub Actions user, SSM params |
+| `lza-config-validator.yaml` | CloudFormation: S3 buckets, CodeBuild projects (with inline, template-owned buildspecs), IAM roles, GitHub Actions user, SSM params |
 | `scripts/validate-config-pr.sh` | The 3-layer validation script run by CodeBuild (accepts config dir as `$1`) |
-| `buildspec.yml` | Thin CodeBuild spec that delegates to the script |
 | `.github/workflows/validate-pr.yml` | Example GitHub Actions workflow triggered on PRs |
 | `example-config/` | Reference LZA configuration used for testing/demonstration |
 
@@ -118,9 +116,10 @@ Note the stack outputs:
 Upload the raw LZA source (no `node_modules`/`dist`) to the source bucket, then run the builder:
 
 ```bash
-# Upload raw source
+# Upload raw source. --sse AES256 is required: the source bucket policy denies any PutObject
+# that does not explicitly request AES256, and bucket default encryption does not satisfy it.
 tar -czf lza-v1.16.0-src.tar.gz --exclude='.git' --exclude='node_modules' --exclude='dist' -C /path/to/lza-source .
-aws s3 cp lza-v1.16.0-src.tar.gz s3://<SourceS3BucketName>/lza-v1.16.0-src.tar.gz
+aws s3 cp lza-v1.16.0-src.tar.gz s3://<SourceS3BucketName>/lza-v1.16.0-src.tar.gz --sse AES256
 
 # Build the pre-compiled bundle (compiles + uploads lza-v1.16.0.tar.gz)
 aws codebuild start-build --project-name AWSAccelerator-ConfigValidatorSourceBuilder --region us-east-1
@@ -129,7 +128,6 @@ aws codebuild start-build --project-name AWSAccelerator-ConfigValidatorSourceBui
 ### Step 3: Add Files to Your Configuration Repository
 Copy these into your LZA config repo (preserving the `scripts/` path):
 - `scripts/validate-config-pr.sh` (ensure executable: `chmod +x scripts/validate-config-pr.sh`)
-- `buildspec.yml`
 - `.github/workflows/validate-pr.yml`
 
 ### Step 4: Configure GitHub Secrets
@@ -149,7 +147,7 @@ gh secret set S3_BUCKET --body "<ValidationS3BucketName>"
 ```
 
 ### Step 5: Commit and Open a PR
-Any PR against `main` that touches `*.yaml`, `*.yml`, `*.json`, `scripts/validate-config-pr.sh`, or `buildspec.yml` triggers the validation workflow automatically.
+Any PR against `main` that touches `*.yaml`, `*.yml`, `*.json`, or `scripts/validate-config-pr.sh` triggers the validation workflow automatically.
 
 ## Upgrading LZA Versions
 

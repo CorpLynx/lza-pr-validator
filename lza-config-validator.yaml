@@ -13,16 +13,30 @@ Metadata:
           - LzaVersion
           - ManagementAccountAccessRole
           - OrganizationId
+          - ManagementAccountId
+          - InstallerStackName
+          - LzaHomeRegion
       - Label:
           default: Security Options
         Parameters:
           - PermissionBoundaryPolicyName
+          - AllowManagementAccountDeployment
+          - EnableCrossAccountLookups
+          - SkipDynamoDbLookup
+          - AdditionalSsmReadArns
+          - ToolingPublisherArn
+          - GuardRulesRequired
+          - AccessKeySerial
       - Label:
           default: Compute & Retention
         Parameters:
           - ValidationComputeType
           - SourceBuilderComputeType
           - PRZipRetentionDays
+          - MaxPrZipMegabytes
+          - LogRetentionDays
+          - ConcurrentBuildLimit
+          - SourceNoncurrentVersionExpirationDays
     ParameterLabels:
       AcceleratorPrefix:
         default: Accelerator Resource name prefix
@@ -36,14 +50,46 @@ Metadata:
         default: Management account access role name
       OrganizationId:
         default: AWS Organization ID (optional)
+      ManagementAccountId:
+        default: Organization management account ID
+      InstallerStackName:
+        default: LZA installer stack name
+      LzaHomeRegion:
+        default: LZA home region (optional)
       PermissionBoundaryPolicyName:
         default: Permission boundary policy name (optional)
+      AllowManagementAccountDeployment:
+        default: Allow deployment into the management account
+      EnableCrossAccountLookups:
+        default: Enable cross-account lookups during synthesis
+      SkipDynamoDbLookup:
+        default: Skip DynamoDB config table lookups
+      AdditionalSsmReadArns:
+        default: Additional SSM parameter ARNs (optional)
+      ToolingPublisherArn:
+        default: Tooling publisher principal ARN (optional)
+      GuardRulesRequired:
+        default: Require cfn-guard policy rules
+      AccessKeySerial:
+        default: CI access key rotation serial
+      EnableSecurityNotifications:
+        default: Enable security detection and notifications
+      NotificationEmail:
+        default: Security notification email (optional)
       ValidationComputeType:
         default: Validation CodeBuild compute type
       SourceBuilderComputeType:
         default: Source builder CodeBuild compute type
       PRZipRetentionDays:
         default: PR archive retention (days)
+      MaxPrZipMegabytes:
+        default: Maximum PR archive size (MB)
+      LogRetentionDays:
+        default: CloudWatch log retention (days)
+      ConcurrentBuildLimit:
+        default: Concurrent build limit per project
+      SourceNoncurrentVersionExpirationDays:
+        default: Source bucket noncurrent version expiry (days)
 
 Parameters:
   AcceleratorPrefix:
@@ -86,12 +132,122 @@ Parameters:
       Optional AWS Organization ID (e.g. o-xxxxxxxxxx). When provided, IAM trust is restricted with an
       aws:PrincipalOrgID condition, matching LZA's organization-scoped access pattern.
 
+  ManagementAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+    Description: >
+      Account ID of the organization management account. Used only as a guardrail: this stack runs a
+      build service and refuses to deploy into the management account unless
+      AllowManagementAccountDeployment is true. Deploy into a dedicated tooling account instead.
+
+  InstallerStackName:
+    Type: String
+    Default: 'AWSAccelerator-InstallerStack'
+    AllowedPattern: '[A-Za-z0-9-]+'
+    Description: >
+      Name of your deployed LZA installer stack. The validator reads the installed accelerator version
+      from the SSM parameter at <AcceleratorSsmPrefix>/<InstallerStackName>/version to confirm it is
+      validating against the LZA release that is actually installed. A wrong value makes the version gate
+      fail closed.
+
+  LzaHomeRegion:
+    Type: String
+    Default: ''
+    AllowedPattern: '|[a-z0-9-]+'
+    Description: >
+      Optional LZA home region, when it differs from the region this stack is deployed into.
+      Adds that region's SSM and DynamoDB service principals to the synth role's kms:ViaService
+      condition. Leave blank to use the deployment region only.
+
   PermissionBoundaryPolicyName:
     Type: String
     Default: ''
     Description: >
       Optional IAM permission boundary policy name applied to every role this stack creates.
       Mirrors LZA's opt-in permission boundary. Leave blank to skip.
+
+  AllowManagementAccountDeployment:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Set to true to override the guardrail that blocks deployment into the account named by
+      ManagementAccountId. Only needed if you accept running a build service in the highest-value
+      account in your organization.
+
+  EnableCrossAccountLookups:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Whether the synth role may assume a role in member accounts during synthesis. Defaults to false.
+      Note that the assumed role name is not chosen by this stack: it is dictated by
+      globalConfig.managementAccountAccessRole in the configuration under validation, which in a Control
+      Tower organization is AWSControlTowerExecution (an administrative role). The grant therefore cannot
+      be narrowed to a read-only role without loss of synth fidelity, and is instead bound to
+      aws:ResourceOrgID when enabled. Enable this only if your security-config.yaml uses
+      resourcePolicyEnforcement network-perimeter VPC/VPCE lookups, which are the only lookups that fail
+      hard without it. The central-log KMS lookup degrades to a placeholder value and synthesis succeeds.
+      Requires OrganizationId when set to true.
+
+  SkipDynamoDbLookup:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Set to true to run synthesis with ACCELERATOR_SKIP_DYNAMODB_LOOKUP=true and drop the DynamoDB
+      statement from the synth role entirely. Suitable when account IDs are resolved from
+      accounts-config.yaml rather than the accelerator config table.
+
+  AdditionalSsmReadArns:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: >
+      Optional comma-delimited list of additional SSM parameter ARNs the synth role may read. Use this
+      when replacements-config.yaml resolves lookups outside the AcceleratorSsmPrefix namespace,
+      rather than widening the default grant.
+
+  ToolingPublisherArn:
+    Type: String
+    Default: ''
+    Description: >
+      Optional IAM principal ARN, in addition to the source builder role and the account root, permitted
+      to write the trusted tooling/ prefix in the source bucket. Leave blank if the platform team
+      publishes with account-root credentials.
+
+  GuardRulesRequired:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Set to true to fail validation when no cfn-guard rules are found in the trusted tooling location.
+      Asserts that the policy compliance layer is mandatory. When false, an absent rule set is reported
+      as "not configured" and validation continues.
+
+  AccessKeySerial:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: >
+      Rotation serial for the GitHub Actions access key. Increment this value and update the stack to
+      issue a new key; the old key is deleted as part of the same update.
+
+  EnableSecurityNotifications:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Whether to create the SNS topic, KMS key, and EventBridge rules that detect privileged or
+      anomalous validator activity. Requires a CloudTrail trail delivering management events in this
+      region for the rules to fire.
+
+  NotificationEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '|[^\s@]+@[^\s@]+\.[^\s@]+'
+    Description: >
+      Optional email address subscribed to the security notification topic. Leave blank to create the
+      topic without a subscription and add subscribers out of band.
 
   ValidationComputeType:
     Type: String
@@ -117,27 +273,272 @@ Parameters:
     MinValue: 1
     Description: 'Days to retain uploaded PR config zips before lifecycle expiry.'
 
+  MaxPrZipMegabytes:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    MaxValue: 1024
+    Description: >
+      Size ceiling, in megabytes, for an uploaded PR config archive. Archives larger than this are
+      rejected before extraction.
+
+  LogRetentionDays:
+    Type: Number
+    Default: 365
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+    Description: 'Retention period for the CodeBuild project log groups. Must be a value CloudWatch Logs accepts.'
+
+  ConcurrentBuildLimit:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: >
+      Maximum number of builds each CodeBuild project may run at once. Bounds pull request fan-out and
+      the cost it can incur.
+
+  SourceNoncurrentVersionExpirationDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+    Description: 'Days to retain noncurrent object versions in the source bucket before expiry.'
+
 Conditions:
   UseOrgId: !Not [!Equals [!Ref OrganizationId, '']]
   UsePermissionBoundary: !Not [!Equals [!Ref PermissionBoundaryPolicyName, '']]
+  UseCrossAccount: !Equals [!Ref EnableCrossAccountLookups, 'true']
+  UseDynamoDb: !Equals [!Ref SkipDynamoDbLookup, 'false']
+  HasAdditionalSsmArns: !Not [!Equals [!Join ['', !Ref AdditionalSsmReadArns], '']]
+  HasToolingPublisher: !Not [!Equals [!Ref ToolingPublisherArn, '']]
+  UseNotifications: !Equals [!Ref EnableSecurityNotifications, 'true']
+  HasNotificationEmail: !And
+    - !Condition UseNotifications
+    - !Not [!Equals [!Ref NotificationEmail, '']]
+  UseCustomHomeRegion: !Not [!Equals [!Ref LzaHomeRegion, '']]
+
+Rules:
+  CrossAccountRequiresOrgId:
+    RuleCondition: !Equals [!Ref EnableCrossAccountLookups, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OrganizationId, '']]
+        AssertDescription: >
+          EnableCrossAccountLookups=true grants sts:AssumeRole across accounts. OrganizationId is
+          required so the grant can be bound to aws:ResourceOrgID. Supply OrganizationId, or leave
+          EnableCrossAccountLookups=false (the default) unless your security-config.yaml uses
+          resourcePolicyEnforcement network-perimeter VPC/VPCE lookups.
+
+  NotInManagementAccount:
+    RuleCondition: !Equals [!Ref AllowManagementAccountDeployment, 'false']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ManagementAccountId, !Ref 'AWS::AccountId']]
+        AssertDescription: >
+          This stack runs a build service. Deploying it into the organization management account
+          places that service in the highest-value account in the organization. Deploy into a
+          dedicated tooling account, or set AllowManagementAccountDeployment=true to override.
 
 Resources:
   #
   # S3 Buckets
   #
+  # Requirement 11.6/11.7. Declared before the two functional buckets because both reference it
+  # from LoggingConfiguration, and reading order should follow the dependency order.
+  AccessLogsBucket:
+    Type: AWS::S3::Bucket
+    # Access logs are the audit record of who read and wrote the validator's buckets, which is
+    # exactly the evidence an investigation needs after the stack has been torn down. Retained on
+    # delete and on replace for that reason.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W35
+            reason: >
+              This bucket is the access-log destination. Enabling server access logging on it
+              would either target itself, which AWS documents as an infinite log-of-logs loop, or
+              require a second logging bucket carrying the identical finding one level up.
+              Requirement 11.6 scopes access logging to the two functional buckets.
+    Properties:
+      # Shorter than '-config-validator-access-logs-' deliberately: with a 14-character region
+      # (ap-southeast-4) and the default prefix, the longer form exceeds the 63-character S3
+      # bucket name limit.
+      BucketName: !Sub '${AcceleratorBucketPrefix}-config-validator-logs-${AWS::AccountId}-${AWS::Region}'
+      # AES256, not SSE-KMS, and this is a functional requirement rather than a preference: S3
+      # documents that granting s3:PutObject to the log delivery service principal is not
+      # sufficient when the destination uses SSE-KMS default encryption, because the delivered
+      # objects would be encrypted under a key the delivery path cannot use. SSE-S3 is the
+      # supported destination encryption for server access logs.
+      #
+      # Log delivery sends no x-amz-server-side-encryption header, so the object is encrypted by
+      # this bucket default after authorization. That is why there is no
+      # DenyUnencryptedObjectUploads statement in AccessLogsBucketPolicy below: such a statement
+      # keys off the request header and would deny every log delivery. Requirement 11.3 and
+      # design.md §9 scope that deny to the two functional buckets; 11.7 asks this bucket for
+      # public-access blocking, TLS enforcement, and BucketOwnerEnforced only.
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # Requirement 11.7. This is the bucket where BucketOwnerEnforced actually changes the
+      # mechanism rather than merely closing an unused path: with ACLs disabled, the
+      # http://acs.amazonaws.com/groups/s3/LogDelivery group grant that server access logging
+      # historically required cannot be set at all, and PutBucketLogging target grants are
+      # rejected. The grant therefore lives in AccessLogsBucketPolicy as an Allow to the
+      # logging.s3.amazonaws.com service principal.
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      # Access log volume is proportional to request count and never stops growing, so an expiry
+      # is what keeps this bucket from becoming the cost gap Requirement 11 is about. One year
+      # matches the LogRetentionDays default for the CodeBuild log groups, so both halves of the
+      # validator's audit trail age out together. Left as a literal rather than a parameter:
+      # Requirement 11.5 asks for configurable expiry on the source bucket and 11.6 deliberately
+      # does not ask for it here.
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAccessLogs
+            Status: Enabled
+            ExpirationInDays: 365
+      Tags:
+        - Key: Accelerator
+          Value: !Ref AcceleratorPrefix
+
+  AccessLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Requirement 11.7, the same deny carried by both functional buckets. It does not
+          # impede log delivery: the delivery path is TLS, so aws:SecureTransport is true for it.
+          - Sid: EnforceTLSRequestsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${AccessLogsBucket.Arn}'
+              - !Sub '${AccessLogsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          # Requirement 11.6. This statement, not an ACL, is what makes log delivery possible on
+          # a BucketOwnerEnforced destination.
+          #
+          # The two conditions are the confused-deputy protection required of any resource policy
+          # that trusts a service principal, and they matter here specifically: without them the
+          # grant would let the S3 logging service write into this bucket on behalf of any bucket
+          # in any account that named it as a logging destination, which is a third party's
+          # ability to both pollute and inflate the validator's audit trail. aws:SourceArn binds
+          # delivery to the two buckets this stack owns; aws:SourceAccount binds it to this
+          # account even if a bucket name were to be recreated elsewhere.
+          #
+          # The source ARNs are built with !Sub from the same name expressions the buckets use
+          # rather than with !GetAtt, following the same rule as the CodeBuild trust conditions
+          # (design.md §5): a !GetAtt here would make this policy depend on the functional
+          # buckets, which already depend on AccessLogsBucket, and the DependsOn each of them
+          # carries on this policy would close that into a cycle. Keep these two expressions in
+          # step with the BucketName properties below.
+          - Sid: AllowS3ServerAccessLogDelivery
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: 's3:PutObject'
+            Resource: !Sub '${AccessLogsBucket.Arn}/${AcceleratorPrefix}-ConfigValidator/*'
+            Condition:
+              ArnLike:
+                'aws:SourceArn':
+                  - !Sub 'arn:${AWS::Partition}:s3:::${AcceleratorBucketPrefix}-config-validator-${AWS::AccountId}-${AWS::Region}'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${AcceleratorBucketPrefix}-config-validator-source-${AWS::AccountId}-${AWS::Region}'
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+
   ValidationBucket:
     Type: AWS::S3::Bucket
+    # LoggingConfiguration below makes this bucket depend on AccessLogsBucket implicitly, but not
+    # on its policy. Log delivery is best-effort and S3 does not validate the destination policy
+    # at PutBucketLogging time on a BucketOwnerEnforced destination, so without this the stack
+    # would come up with a window in which deliveries are silently refused.
+    DependsOn: AccessLogsBucketPolicy
+    # Requirement 11.2. The contents here are disposable: every object is a PR archive that can
+    # be regenerated by re-running the workflow, so the bucket goes away with the stack rather
+    # than being left behind as an orphan to clean up by hand. UpdateReplacePolicy is Retain
+    # because a replacement is triggered by a BucketName change (AcceleratorBucketPrefix, or a
+    # region/account move), and in that case the old bucket may still hold an archive a build in
+    # flight is reading; retaining it keeps that build's read valid and leaves the operator to
+    # remove it deliberately.
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Sub '${AcceleratorBucketPrefix}-config-validator-${AWS::AccountId}-${AWS::Region}'
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      # Requirement 11.1. BucketOwnerEnforced disables ACLs on this bucket completely: ACL-bearing
+      # requests are rejected and object ownership is always the bucket owner. Nothing in this
+      # template or in scripts/ sets an ACL, and the only writer is the CI user's PutObject, so
+      # this is a no-op for the current data path and closes the ACL grant surface for good.
+      #
+      # It does not conflict with the LoggingConfiguration below either: server access logging
+      # historically required an ACL grant to the log-delivery group on the destination bucket,
+      # which BucketOwnerEnforced makes impossible, but S3 now delivers via the
+      # logging.s3.amazonaws.com service principal granted by the destination's bucket policy.
+      # See AccessLogsBucketPolicy above; that grant is a property of the destination, not of this
+      # bucket.
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Requirement 11.6. The prefix ends in a slash so the logs land in a browsable folder rather
+      # than as sibling keys of the prefix string.
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogsBucket
+        LogFilePrefix: !Sub '${AcceleratorPrefix}-ConfigValidator/validation-bucket/'
+      # Design D2 option B: every PR uploads to the single fixed key prs/pr-config.zip, and the
+      # EventBridge rule passes the S3-generated version id of the object that triggered it. The
+      # build reads that exact version, so versioning is a functional prerequisite, not a
+      # nice-to-have: on an unversioned bucket the event carries no usable version-id, the
+      # pre_build gate sees 'null', and every build fails closed. It also stops concurrent PRs
+      # from overwriting one another's archive mid-validation.
+      VersioningConfiguration:
+        Status: Enabled
+      # Required by Requirement 3.8 so the PrUploadRule (task 12.2) receives 'Object Created'.
+      # S3 event notifications are not delivered to EventBridge unless this is set.
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      # Expiry takes three cooperating rules here because the bucket is versioned (see the note
+      # on VersioningConfiguration above). On a versioned bucket ExpirationInDays does not delete
+      # data: it writes a delete marker and makes the current version noncurrent. So
+      # CleanUpOldPrZips alone would retain every PR ever submitted as a noncurrent version
+      # behind the one fixed key, and accumulate a delete marker per expiry on top of that.
       LifecycleConfiguration:
         Rules:
           - Id: CleanUpOldPrZips
             Status: Enabled
             ExpirationInDays: !Ref PRZipRetentionDays
+          # Reclaims the storage CleanUpOldPrZips only hides, and also expires the versions
+          # displaced by the next PR's upload to the same key. Shares PRZipRetentionDays: a
+          # noncurrent archive is no more interesting than an expired current one.
+          - Id: ExpireNoncurrentPrZips
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: !Ref PRZipRetentionDays
+          # ExpiredObjectDeleteMarker cannot be combined with ExpirationInDays in one rule, so
+          # this is separate from CleanUpOldPrZips rather than folded into it. Without it the
+          # delete markers CleanUpOldPrZips writes are never collected.
+          - Id: RemoveExpiredDeleteMarkers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+          # Requirement 11.4. A build that dies mid-upload leaves parts that are billed but
+          # unreachable; one day is ample for a <=50 MB archive (MaxPrZipMegabytes).
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -164,9 +565,37 @@ Resources:
             Condition:
               Bool:
                 'aws:SecureTransport': 'false'
+          # Requirement 11.3. BucketEncryption above makes AES256 the default, but a default is
+          # applied by the service after authorization and says nothing about what the caller
+          # asked for; this makes the caller state it. StringNotEquals is true when the key is
+          # absent, so a PutObject carrying no x-amz-server-side-encryption header is denied too,
+          # which is the "absent or not AES256" half of the requirement.
+          #
+          # The only writer is the CI user, and .github/workflows/validate-pr.yml already passes
+          # `--server-side-encryption AES256` on its put-object (task 14.1), which sets exactly
+          # this header to exactly this value. A KMS upload would also be denied here, which is
+          # intended: the bucket is SSE-S3 and there is no key for the build to be granted.
+          - Sid: DenyUnencryptedObjectUploads
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource: !Sub '${ValidationBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                's3:x-amz-server-side-encryption': 'AES256'
 
   SourceBucket:
     Type: AWS::S3::Bucket
+    # Same reason as on ValidationBucket: order the destination's policy ahead of the logging
+    # configuration that depends on it.
+    DependsOn: AccessLogsBucketPolicy
+    # Requirement 11.2. Retained on both delete and replace: this bucket holds the verified LZA
+    # bundle and the trusted tooling/ prefix, which are expensive to rebuild (the source builder
+    # compiles the LZA packages on a LARGE instance) and are the validator's supply chain. Losing
+    # it to a stack delete or a rename would also orphan the source-digest SSM parameter that
+    # gates bundle execution.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Sub '${AcceleratorBucketPrefix}-config-validator-source-${AWS::AccountId}-${AWS::Region}'
       BucketEncryption:
@@ -180,6 +609,27 @@ Resources:
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
+      # Requirement 11.1. As on the validation bucket, no ACL is used anywhere in this template,
+      # the Makefile publish-tooling target, or scripts/, so enforcing bucket-owner ownership
+      # changes no behaviour and removes ACLs as a grant path.
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Requirement 11.6. Reads of this bucket are the interesting ones to have a record of: it is
+      # the supply chain the build executes from, so a log of who fetched or published the bundle
+      # is the audit trail behind the digest gate.
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogsBucket
+        LogFilePrefix: !Sub '${AcceleratorPrefix}-ConfigValidator/source-bucket/'
+      # Requirement 11.5. Versioning is enabled above so that republishing a bundle or a tooling
+      # file does not destroy the previous copy; without an expiry every historical bundle
+      # (hundreds of MB each) would be retained forever. A longer window than the validation
+      # bucket's because these versions are the rollback path for a bad tooling publish.
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentSourceVersions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: !Ref SourceNoncurrentVersionExpirationDays
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
@@ -201,20 +651,112 @@ Resources:
             Condition:
               Bool:
                 'aws:SecureTransport': 'false'
+          # This bucket is the trust boundary: the build executes the bundle written here and
+          # reads its rules and script from tooling/. Object writes are therefore denied to
+          # every principal except the source builder role (which writes the bundle and the
+          # digest), an optional publisher principal (which publishes tooling/), and the
+          # account root.
+          #
+          # aws:PrincipalArn matching notes, because a Deny is easy to get subtly wrong here:
+          #   - For a role session the request context reports the role ARN, so naming
+          #     SourceBuilderRole.Arn is sufficient; no assumed-role session ARN is needed.
+          #   - The root entry matches the account root user only. It does not cover other
+          #     IAM identities in this account, so a platform team that publishes tooling/
+          #     with a named deploy role must set ToolingPublisherArn to that role's ARN.
+          #   - StringNotLike is true when aws:PrincipalArn is absent, so requests carrying no
+          #     principal ARN are denied as well.
+          #   - Only object actions are denied. Bucket-level configuration actions are
+          #     untouched, so CloudFormation can still manage this bucket on stack update.
+          - Sid: RestrictWritesToPublishers
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - 's3:PutObject'
+              - 's3:DeleteObject'
+            Resource: !Sub '${SourceBucket.Arn}/*'
+            Condition:
+              StringNotLike:
+                'aws:PrincipalArn': !If
+                  - HasToolingPublisher
+                  - - !GetAtt SourceBuilderRole.Arn
+                    - !Ref ToolingPublisherArn
+                    - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+                  - - !GetAtt SourceBuilderRole.Arn
+                    - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+          # Requirement 11.3, the same deny as on the validation bucket. This one has more
+          # writers to keep honest than that bucket does: the source builder's bundle upload, and
+          # the platform team's `make publish-tooling`. Both now pass AES256 explicitly (the
+          # buildspec via `--server-side-encryption`, the Makefile via `--sse`); an upload that
+          # omits the header is denied, which is the intended failure mode rather than a
+          # regression to watch for.
+          - Sid: DenyUnencryptedObjectUploads
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource: !Sub '${SourceBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                's3:x-amz-server-side-encryption': 'AES256'
+
+  #
+  # CloudWatch log groups
+  #
+  # Requirement 12.1/12.2. Declared before the IAM roles and the projects because both reference
+  # them, so reading order follows dependency order (the same convention AccessLogsBucket follows).
+  #
+  # Without these, CodeBuild creates the groups itself on first build with retention "Never
+  # expire", which is the cost gap Requirement 12 is about, and leaves nothing for the role policy
+  # to name - which is why the logs statement had to use /aws/codebuild/* before.
+  #
+  # The names are deliberately identical to what CodeBuild would have created,
+  # /aws/codebuild/<project-name>. Three other places depend on that:
+  #   - GitHubActionsUser's logs:GetLogEvents resource, built with !Sub from AcceleratorPrefix
+  #   - .github/workflows/validate-pr.yml, whose log-group fallback is
+  #     /aws/codebuild/${CODEBUILD_PROJECT} for a build that has not yet reported its logs config
+  #   - operator muscle memory and any existing metric filters or subscriptions
+  # Choosing a different name would silently break the first two.
+  #
+  # DEPLOYMENT NOTE: because the name matches CodeBuild's default, a stack that ran builds before
+  # this change already has these groups, and CloudFormation cannot adopt an existing log group -
+  # stack update fails with "already exists". Either delete the two groups first (accepting the
+  # loss of past build logs, which are not an audit record of anything but validation output), or
+  # import them into the stack with a resource import before applying this update.
+  ConfigValidatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    # Retain on both: the log group is the only record of what a validation run did and why it
+    # passed. Deleting the stack should not destroy that, and a replacement (which a LogGroupName
+    # change would force) should not either.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/${AcceleratorPrefix}-ConfigValidator'
+      RetentionInDays: !Ref LogRetentionDays
+      # No KmsKeyId, so cfn_nag reports W84 on both groups. Left as an open warning rather than
+      # suppressed, matching how W32 (CodeBuild EncryptionKey) is already handled here. Log data is
+      # still encrypted at rest by CloudWatch Logs' service-managed key; a CMK would change which
+      # key protects it, not who can read it - readers are governed by the logs:GetLogEvents grants
+      # above, and the content is validation output over a configuration that is public to everyone
+      # who can see the pull request.
+
+  SourceBuilderLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/${AcceleratorPrefix}-ConfigValidatorSourceBuilder'
+      RetentionInDays: !Ref LogRetentionDays
 
   #
   # IAM Roles
   #
+  # No cfn_nag suppression. A W11 suppression was carried here to excuse a CloudWatch Logs grant on
+  # /aws/codebuild/*; Requirement 12.4 removed that grant, and cfn_nag confirms W11 no longer fires
+  # on this role. Nothing here uses Resource '*': the only wildcards left are path suffixes on a
+  # named resource - object keys under the validation and source bucket ARNs, and log streams under
+  # this project's own log group, whose names CodeBuild generates per build. Everything else names
+  # an exact ARN. Do not re-add a suppression without first confirming the finding exists.
   ConfigValidatorRole:
     Type: AWS::IAM::Role
-    Metadata:
-      cfn_nag:
-        rules_to_suppress:
-          - id: W11
-            reason: >
-              CloudWatch Logs actions are scoped to the /aws/codebuild/* log-group namespace,
-              which requires a trailing wildcard for CodeBuild-managed log streams. All other
-              statements are scoped to specific bucket, parameter, and role ARNs.
     Properties:
       RoleName: !Sub '${AcceleratorPrefix}-ConfigValidator-Role'
       PermissionsBoundary: !If
@@ -228,6 +770,16 @@ Resources:
             Principal:
               Service: codebuild.amazonaws.com
             Action: sts:AssumeRole
+            # Confused-deputy protection: the tooling account may run other CodeBuild projects
+            # (including the LZA pipeline itself), and any of them could otherwise ask CodeBuild
+            # to assume this role.
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+              ArnLike:
+                # Built with !Sub from the project name rather than !GetAtt on the project, so the
+                # role does not depend on the project that depends on the role.
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${AcceleratorPrefix}-ConfigValidator'
       Policies:
         - PolicyName: ConfigValidatorPolicy
           PolicyDocument:
@@ -248,19 +800,42 @@ Resources:
                 Resource:
                   - !Sub '${SourceBucket.Arn}'
                   - !Sub '${SourceBucket.Arn}/*'
+              # Requirement 12.4. Was /aws/codebuild/*, which covered every CodeBuild log group in
+              # the account, including the LZA pipeline's - so the validator could have written
+              # into, and created groups alongside, logs it has no business touching. Now bounded
+              # to this project's own group.
+              #
+              # !GetAtt on a log group already returns a trailing ':*'
+              # (arn:...:log-group:/aws/codebuild/X:*), which is the documented log-group resource
+              # form and matches the group's streams. The log-stream ARN is therefore built from
+              # the group NAME rather than by appending to .Arn, which would produce the
+              # unmatchable '...:log-group:X:*:log-stream:*'. It is listed explicitly because
+              # CreateLogStream and PutLogEvents act on the stream resource type.
               - Sid: Logs
                 Effect: Allow
                 Action:
                   - logs:CreateLogGroup
                   - logs:CreateLogStream
                   - logs:PutLogEvents
-                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/*'
-              - Sid: ReadVersionParameter
+                Resource:
+                  - !GetAtt ConfigValidatorLogGroup.Arn
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ConfigValidatorLogGroup}:log-stream:*'
+              # Three exact parameter ARNs, no path wildcard:
+              #   config-validator/version       - this stack's advertised target version
+              #   config-validator/source-digest - the SHA-256 the source builder published for the
+              #                                    bundle, read as a PARAMETER_STORE variable and
+              #                                    verified before the bundle is extracted
+              #   <InstallerStackName>/version   - written by the LZA installer stack, the only
+              #                                    independent operand the version gate has
+              - Sid: ReadValidatorSsmParameters
                 Effect: Allow
                 Action:
                   - ssm:GetParameter
                   - ssm:GetParameters
-                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/config-validator/version'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/config-validator/version'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/config-validator/source-digest'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/${InstallerStackName}/version'
               - Sid: AssumeSynthRole
                 Effect: Allow
                 Action:
@@ -272,8 +847,8 @@ Resources:
           Value: !Ref AcceleratorPrefix
 
   # Synth role - elevated read-only access used only during validate-config and cdk synth.
-  # Trust is restricted to accelerator-prefixed principals in this account (LZA prefixed-ARN idiom),
-  # optionally further restricted by aws:PrincipalOrgID when OrganizationId is provided.
+  # Trust names the CodeBuild role by exact ARN, optionally further restricted by aws:PrincipalOrgID
+  # when OrganizationId is provided.
   ConfigValidatorSynthRole:
     Type: AWS::IAM::Role
     # The trust policy names the CodeBuild role by ARN; ensure it exists first so IAM
@@ -284,11 +859,15 @@ Resources:
         rules_to_suppress:
           - id: W11
             reason: >
-              Organizations, STS GetCallerIdentity, and EC2 DescribeRegions/DescribeAvailabilityZones
-              are account- or global-scoped read-only APIs that do not support resource-level
-              permissions, so a wildcard resource is required. KMS and SSM are scoped to accelerator
-              key/parameter ARN patterns, and cross-account assume is scoped to the
-              ManagementAccountAccessRole name. This mirrors LZA's own read-only synth access.
+              Three statements require a wildcard resource: organizations:List* (OrganizationsReadOnly),
+              sts:GetCallerIdentity (STSIdentity), and ec2:DescribeRegions/DescribeAvailabilityZones
+              (EC2DescribeRegions). These are account- or global-scoped read-only APIs that do not
+              support resource-level permissions. KMS is not resource-scoped but condition-scoped: the
+              kms:ViaService condition limits Decrypt/DescribeKey to the SSM and DynamoDB service
+              principals. SSM and DynamoDB are scoped to accelerator parameter and table ARN patterns.
+              The cross-account sts:AssumeRole statement is present only when
+              EnableCrossAccountLookups=true and is then bound to the organization by
+              aws:ResourceOrgID.
     Properties:
       RoleName: !Sub '${AcceleratorPrefix}-ConfigValidator-Synth-Role'
       PermissionsBoundary: !If
@@ -302,14 +881,16 @@ Resources:
             Principal:
               AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AcceleratorPrefix}-ConfigValidator-Role'
             Action: sts:AssumeRole
+            # An ArnLike condition on aws:PrincipalArn was removed here. The Principal above is a
+            # single exact role ARN in this account, so a prefix pattern could never narrow the
+            # trust any further; keeping it implied a control that did not exist. Upstream's use of
+            # the idiom (accelerator-stack.ts:1836-1874) applies to resources reachable by many
+            # roles across many accounts, which is not the case for this role.
             Condition: !If
               - UseOrgId
               - StringEquals:
                   'aws:PrincipalOrgID': !Ref OrganizationId
-                ArnLike:
-                  'aws:PrincipalArn': !Sub 'arn:${AWS::Partition}:iam::*:role/${AcceleratorPrefix}-*'
-              - ArnLike:
-                  'aws:PrincipalArn': !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AcceleratorPrefix}-*'
+              - !Ref 'AWS::NoValue'
       Policies:
         - PolicyName: ConfigValidatorSynthPolicy
           PolicyDocument:
@@ -319,21 +900,20 @@ Resources:
                 Effect: Allow
                 Action:
                   - organizations:ListAccounts
-                  - organizations:DescribeOrganization
-                  - organizations:DescribeAccount
                   - organizations:ListRoots
                   - organizations:ListOrganizationalUnitsForParent
                   - organizations:ListChildren
                   - organizations:ListAccountsForParent
                 Resource: '*'
-              - Sid: DynamoDBConfigTable
-                Effect: Allow
-                Action:
-                  - dynamodb:Query
-                  - dynamodb:Scan
-                  - dynamodb:GetItem
-                  - dynamodb:DescribeTable
-                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AcceleratorPrefix}-*'
+              # Only dynamodb:Query is called (config/lib/accounts-config.ts:463-464), and only for
+              # the security and customizations stages. Omitted entirely when SkipDynamoDbLookup=true.
+              - !If
+                - UseDynamoDb
+                - Sid: DynamoDBConfigTableQuery
+                  Effect: Allow
+                  Action: dynamodb:Query
+                  Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AcceleratorPrefix}-*'
+                - !Ref 'AWS::NoValue'
               - Sid: SSMParameterRead
                 Effect: Allow
                 Action:
@@ -343,13 +923,32 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/*'
                   - !Sub 'arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/cdk-bootstrap/*'
-              - Sid: KMSDecrypt
+              # replacements-config.yaml SSM lookups (config/lib/replacements-config.ts:143-165) may
+              # reference paths outside ${AcceleratorSsmPrefix}; those ARNs are opted into explicitly.
+              - !If
+                - HasAdditionalSsmArns
+                - Sid: SSMParameterReadAdditional
+                  Effect: Allow
+                  Action:
+                    - ssm:GetParameter
+                    - ssm:GetParameters
+                  Resource: !Ref AdditionalSsmReadArns
+                - !Ref 'AWS::NoValue'
+              # kms:GenerateDataKey is never called by validate-config or cdk synth. Decrypt and
+              # DescribeKey are reachable only through the SSM and DynamoDB service principals.
+              - Sid: KMSDecryptViaSsmAndDynamoDb
                 Effect: Allow
                 Action:
                   - kms:Decrypt
                   - kms:DescribeKey
-                  - kms:GenerateDataKey
-                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Resource: !Sub 'arn:${AWS::Partition}:kms:*:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    'kms:ViaService':
+                      - !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                      - !Sub 'dynamodb.${AWS::Region}.amazonaws.com'
+                      - !If [UseCustomHomeRegion, !Sub 'ssm.${LzaHomeRegion}.amazonaws.com', !Ref 'AWS::NoValue']
+                      - !If [UseCustomHomeRegion, !Sub 'dynamodb.${LzaHomeRegion}.amazonaws.com', !Ref 'AWS::NoValue']
               - Sid: STSIdentity
                 Effect: Allow
                 Action:
@@ -361,26 +960,33 @@ Resources:
                   - ec2:DescribeRegions
                   - ec2:DescribeAvailabilityZones
                 Resource: '*'
-              - Sid: CrossAccountAccess
-                Effect: Allow
-                Action:
-                  - sts:AssumeRole
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::*:role/${ManagementAccountAccessRole}'
+              # Absent unless EnableCrossAccountLookups=true. The role name is dictated by
+              # globalConfig.managementAccountAccessRole in the config under validation, so it cannot
+              # be narrowed here; the grant is instead bound to the organization by aws:ResourceOrgID.
+              # The CrossAccountRequiresOrgId rule guarantees OrganizationId is non-empty when this
+              # statement is present.
+              - !If
+                - UseCrossAccount
+                - Sid: CrossAccountLookupsWithinOrganization
+                  Effect: Allow
+                  Action:
+                    - sts:AssumeRole
+                  Resource:
+                    - !Sub 'arn:${AWS::Partition}:iam::*:role/${ManagementAccountAccessRole}'
+                  Condition:
+                    StringEquals:
+                      'aws:ResourceOrgID': !Ref OrganizationId
+                - !Ref 'AWS::NoValue'
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
 
+  # No cfn_nag suppression, for the same reason as ConfigValidatorRole above: with the logs grant
+  # now taken from SourceBuilderLogGroup, W11 does not fire on this role. S3 access is scoped to the
+  # source bucket ARN and its object keys, and ssm:PutParameter names the single
+  # config-validator/source-digest parameter ARN.
   SourceBuilderRole:
     Type: AWS::IAM::Role
-    Metadata:
-      cfn_nag:
-        rules_to_suppress:
-          - id: W11
-            reason: >
-              CloudWatch Logs actions are scoped to this project's log-group namespace, which
-              requires a trailing wildcard for CodeBuild-managed log streams. S3 access is scoped
-              to the source bucket ARN.
     Properties:
       RoleName: !Sub '${AcceleratorPrefix}-ConfigValidator-SourceBuilder-Role'
       PermissionsBoundary: !If
@@ -394,6 +1000,15 @@ Resources:
             Principal:
               Service: codebuild.amazonaws.com
             Action: sts:AssumeRole
+            # Confused-deputy protection, as on ConfigValidatorRole: bind the trust to this
+            # account and to this role's own project.
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+              ArnLike:
+                # Built with !Sub from the project name rather than !GetAtt on the project, so the
+                # role does not depend on the project that depends on the role.
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${AcceleratorPrefix}-ConfigValidatorSourceBuilder'
       Policies:
         - PolicyName: SourceBuilderPolicy
           PolicyDocument:
@@ -408,13 +1023,27 @@ Resources:
                 Resource:
                   - !Sub '${SourceBucket.Arn}'
                   - !Sub '${SourceBucket.Arn}/*'
+              # Already scoped to this project's group before Requirement 12.4; the only change is
+              # that the ARN now comes from the declared log group instead of a hand-written string
+              # that duplicated its name, so the two cannot drift. Same .Arn / log-stream split as
+              # on ConfigValidatorRole, for the same reason.
               - Sid: Logs
                 Effect: Allow
                 Action:
                   - logs:CreateLogGroup
                   - logs:CreateLogStream
                   - logs:PutLogEvents
-                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${AcceleratorPrefix}-ConfigValidatorSourceBuilder:*'
+                Resource:
+                  - !GetAtt SourceBuilderLogGroup.Arn
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SourceBuilderLogGroup}:log-stream:*'
+              # Write-only, and only to the one parameter the buildspec publishes the bundle digest
+              # to. The builder never reads or writes any other accelerator parameter, so this does
+              # not become a path-wide grant on ${AcceleratorSsmPrefix}.
+              - Sid: PublishSourceDigestParameter
+                Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/config-validator/source-digest'
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
@@ -430,10 +1059,18 @@ Resources:
       ServiceRole: !GetAtt ConfigValidatorRole.Arn
       Artifacts:
         Type: NO_ARTIFACTS
-      Cache:
-        Type: LOCAL
-        Modes:
-          - LOCAL_SOURCE_CACHE
+      # Requirement 12.5. Every push to every open pull request lands an archive, and each landing
+      # starts a build, so fan-out is bounded by contributor behaviour rather than by anything this
+      # stack controls. Builds over the limit queue instead of running.
+      ConcurrentBuildLimit: !Ref ConcurrentBuildLimit
+      # Requirement 12.3. Naming the declared group is what gives the group's RetentionInDays
+      # effect; without LogsConfig, CodeBuild creates its own group and this one stays empty.
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref ConfigValidatorLogGroup
+      # No Cache block: the project no longer has a source, so LOCAL_SOURCE_CACHE has nothing
+      # to cache. Every input is fetched deliberately by the buildspec below.
       Environment:
         Type: LINUX_CONTAINER
         ComputeType: !Ref ValidationComputeType
@@ -449,18 +1086,114 @@ Resources:
             Value: !Ref SourceBucket
           - Name: ACCELERATOR_SYNTH_ROLE_ARN
             Value: !GetAtt ConfigValidatorSynthRole.Arn
+          # Trusted inputs the buildspec and validation script fetch for themselves. The
+          # tooling prefix is the trust boundary: validate-config-pr.sh, yamllint.yml, the
+          # cfn-guard bootstrap, and guard-rules/ all come from there, never from the PR.
+          - Name: ACCELERATOR_TOOLING_PREFIX
+            Value: tooling
+          - Name: ACCELERATOR_VALIDATION_BUCKET
+            Value: !Ref ValidationBucket
+          - Name: MAX_PR_ZIP_MB
+            Value: !Ref MaxPrZipMegabytes
+          - Name: ACCELERATOR_GUARD_RULES_REQUIRED
+            Value: !Ref GuardRulesRequired
+          # Passed so the script can tell the operator, before Layer 3 runs, that LZA's
+          # "Error getting central log bucket kms key arn" line is the expected consequence of
+          # this parameter being false and not a validation failure (Requirement 1.7). Without
+          # it the obvious remedy for that error line is to set EnableCrossAccountLookups=true,
+          # which restores the organization-wide sts:AssumeRole grant Phase 1 removed. The
+          # script cannot infer the value: the grant's absence is only visible as a failure
+          # inside LZA's own try/catch, which swallows it.
+          - Name: ACCELERATOR_ENABLE_CROSS_ACCOUNT_LOOKUPS
+            Value: !Ref EnableCrossAccountLookups
+          # Design D2 option B: every PR uploads to one fixed key and the bucket is versioned,
+          # so the only per-build input is the S3-generated version id. PR_ZIP_KEY is a
+          # template-owned constant and is never overridden; the buildspec asserts that.
+          - Name: PR_ZIP_KEY
+            Value: 'prs/pr-config.zip'
+          # Overridden per build by the EventBridge rule. 'unset' is a sentinel the pre_build
+          # gate rejects, so a build started by any other means fails before doing any work.
+          - Name: PR_ZIP_VERSION_ID
+            Value: 'unset'
+          # The installed accelerator version, written by the LZA installer stack. This is a
+          # different stack's parameter, which is what makes the version gate non-tautological:
+          # previously this read config-validator/version, a parameter this stack writes from
+          # LzaVersion, so the gate compared LzaVersion against itself.
           - Name: ACCELERATOR_PIPELINE_VERSION
             Type: PARAMETER_STORE
-            Value: !Sub '${AcceleratorSsmPrefix}/config-validator/version'
+            Value: !Sub '${AcceleratorSsmPrefix}/${InstallerStackName}/version'
+          # SHA-256 the source builder published for the bundle it uploaded. The script
+          # verifies the downloaded bundle against this before extracting or executing it.
+          - Name: ACCELERATOR_SOURCE_DIGEST
+            Type: PARAMETER_STORE
+            Value: !Sub '${AcceleratorSsmPrefix}/config-validator/source-digest'
           - Name: PARTITION
             Value: !Ref 'AWS::Partition'
           - Name: NODE_OPTIONS
             Value: '--max_old_space_size=4096 --no-warnings'
+          # Kept consistent with the synth role: when SkipDynamoDbLookup=true the DynamoDB
+          # statement is omitted, so synthesis must also be told not to attempt the lookup.
+          - !If
+            - UseDynamoDb
+            - !Ref 'AWS::NoValue'
+            - Name: ACCELERATOR_SKIP_DYNAMODB_LOOKUP
+              Value: 'true'
+      # NO_SOURCE plus a template-owned buildspec (design D1). Previously this was an S3 source
+      # with `BuildSpec: buildspec.yml`, a path resolved *inside* the PR archive - so the pull
+      # request supplied the commands CodeBuild ran. The archive is now an ordinary input the
+      # buildspec fetches deliberately, which also allows the version-id gate and the size and
+      # path checks to run before anything is extracted.
       Source:
-        Type: S3
-        Location: !Sub '${ValidationBucket}/default.zip'
-        BuildSpec: buildspec.yml
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          env:
+            variables:
+              CFN_GUARD_VERSION: '3.1.2'
+              YAMLLINT_VERSION: '1.35.1'
+              YARN_VERSION: '1.22.22'
+          phases:
+            install:
+              runtime-versions:
+                nodejs: 22
+                python: 3.11
+              commands:
+                # Staged first, from the trusted prefix, because `install` runs before
+                # `pre_build`. Only `aws s3 cp` is used; nothing here touches the PR archive.
+                - mkdir -p /tmp/bootstrap
+                - aws s3 cp "s3://${ACCELERATOR_SOURCE_BUCKET}/${ACCELERATOR_TOOLING_PREFIX}/install-cfn-guard.sh" /tmp/bootstrap/install-cfn-guard.sh --only-show-errors
+                - pip install --quiet "yamllint==${YAMLLINT_VERSION}"
+                - npm install --global "yarn@${YARN_VERSION}"
+                - bash /tmp/bootstrap/install-cfn-guard.sh
+            pre_build:
+              commands:
+                # PR_ZIP_VERSION_ID is the only per-build input. It is S3-generated, so this
+                # gate is defence in depth: it catches an unversioned bucket ('null'), a
+                # missing override ('unset'), and any value outside S3's version-id alphabet.
+                - |
+                  case "${PR_ZIP_VERSION_ID}" in
+                    ''|unset|null)
+                      echo "ERROR: PR_ZIP_VERSION_ID is '${PR_ZIP_VERSION_ID}'." >&2
+                      echo "The build was not started by ${ACCELERATOR_PREFIX}-ConfigValidator-PrUpload," >&2
+                      echo "or versioning is not enabled on ${ACCELERATOR_VALIDATION_BUCKET}." >&2
+                      exit 1 ;;
+                  esac
+                - 'printf ''%s'' "${PR_ZIP_VERSION_ID}" | grep -Eq ''^[A-Za-z0-9._-]{1,1024}$'' || { echo "ERROR: PR_ZIP_VERSION_ID failed strict match" >&2; exit 1; }'
+                # PR_ZIP_KEY is a template constant; assert it was not overridden.
+                - '[ "${PR_ZIP_KEY}" = "prs/pr-config.zip" ] || { echo "ERROR: PR_ZIP_KEY was overridden" >&2; exit 1; }'
+                # Trusted tooling, fetched from the platform-controlled prefix.
+                - mkdir -p /tmp/tooling
+                - aws s3 cp "s3://${ACCELERATOR_SOURCE_BUCKET}/${ACCELERATOR_TOOLING_PREFIX}/" /tmp/tooling/ --recursive --only-show-errors
+                - chmod +x /tmp/tooling/validate-config-pr.sh
+            build:
+              commands:
+                - /tmp/tooling/validate-config-pr.sh
       TimeoutInMinutes: 20
+      # Requirement 12.6. With ConcurrentBuildLimit in place a build can now wait, and the default
+      # queue timeout is 8 hours - long enough for a pull request check to look hung and for the
+      # workflow's own monitoring deadline to expire first. 15 minutes keeps the queue shorter than
+      # the run it is waiting for (TimeoutInMinutes: 20), so a backlog surfaces as a fast failure.
+      QueuedTimeoutInMinutes: 15
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
@@ -473,6 +1206,16 @@ Resources:
       ServiceRole: !GetAtt SourceBuilderRole.Arn
       Artifacts:
         Type: NO_ARTIFACTS
+      # Requirement 12.5/12.3. This project is run by hand when the LZA version changes, so it is
+      # not a fan-out risk; the same parameter is applied here because 12.5 asks for both projects
+      # to be bounded, and because this project uses LARGE compute and writes the digest parameter,
+      # so an unbounded number of simultaneous runs is expensive and racy rather than merely slow.
+      # Set the parameter to 1 if you want concurrent publishes made impossible.
+      ConcurrentBuildLimit: !Ref ConcurrentBuildLimit
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref SourceBuilderLogGroup
       Environment:
         Type: LINUX_CONTAINER
         ComputeType: !Ref SourceBuilderComputeType
@@ -482,6 +1225,9 @@ Resources:
             Value: !Ref LzaVersion
           - Name: ACCELERATOR_SOURCE_BUCKET
             Value: !Ref SourceBucket
+          # Needed so the buildspec can publish the bundle digest to the accelerator SSM path.
+          - Name: ACCELERATOR_SSM_PARAM_NAME_PREFIX
+            Value: !Ref AcceleratorSsmPrefix
           - Name: NODE_OPTIONS
             Value: '--max_old_space_size=8192 --no-warnings'
       Source:
@@ -508,13 +1254,135 @@ Resources:
                 - cd /tmp/lza-source
                 - tar -czf /tmp/lza-${ACCELERATOR_VERSION}.tar.gz --exclude=.git .
                 - ls -lh /tmp/lza-${ACCELERATOR_VERSION}.tar.gz
+                # Digest the exact artifact that is about to be uploaded. The validation build
+                # verifies the bundle against this value before extracting or executing it.
+                - sha256sum /tmp/lza-${ACCELERATOR_VERSION}.tar.gz | awk '{print $1}' > /tmp/digest.txt
+                - echo "Bundle SHA-256 $(cat /tmp/digest.txt)"
                 - echo "Uploading to s3://${ACCELERATOR_SOURCE_BUCKET}/lza-${ACCELERATOR_VERSION}.tar.gz"
-                - aws s3 cp /tmp/lza-${ACCELERATOR_VERSION}.tar.gz s3://${ACCELERATOR_SOURCE_BUCKET}/lza-${ACCELERATOR_VERSION}.tar.gz
+                # --sse AES256 is required, not cosmetic: SourceBucketPolicy's
+                # DenyUnencryptedObjectUploads denies a PutObject that carries no
+                # x-amz-server-side-encryption header, and the bucket's default encryption does
+                # not supply one on the caller's behalf.
+                - aws s3 cp /tmp/lza-${ACCELERATOR_VERSION}.tar.gz s3://${ACCELERATOR_SOURCE_BUCKET}/lza-${ACCELERATOR_VERSION}.tar.gz --sse AES256
+                # Published after the upload so the digest never advertises an object that is not
+                # in the bucket. A failure here fails the build rather than leaving a stale digest.
+                - |
+                  aws ssm put-parameter \
+                    --name "${ACCELERATOR_SSM_PARAM_NAME_PREFIX}/config-validator/source-digest" \
+                    --type String --overwrite --value "$(cat /tmp/digest.txt)"
+                - echo "Published digest to ${ACCELERATOR_SSM_PARAM_NAME_PREFIX}/config-validator/source-digest"
                 - echo "Done! Pre-built LZA ${ACCELERATOR_VERSION} uploaded."
       TimeoutInMinutes: 30
+      # Requirement 12.6. Longer than the validation project's because this build is started by an
+      # operator who is waiting on it and will not be helped by it being cancelled early, but still
+      # bounded so a queued build cannot sit for the 8-hour default.
+      QueuedTimeoutInMinutes: 30
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
+
+  #
+  # Event-driven trigger
+  #
+  # Requirement 3.2/3.3, design D2 option B. Validation is started by EventBridge reacting to the
+  # archive landing in the validation bucket, not by the CI identity calling StartBuild. The API
+  # accepts buildspecOverride, imageOverride, sourceLocationOverride, and privilegedModeOverride,
+  # and CodeBuild publishes no IAM condition keys for any of them, so holding StartBuild on a
+  # project is equivalent to arbitrary code execution as that project's service role. It is not
+  # held by GitHubActionsUser; PrUploadRuleRole below is the only principal in the account that
+  # holds it.
+  PrUploadRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AcceleratorPrefix}-ConfigValidator-PrUpload-Role'
+      PermissionsBoundary: !If
+        - UsePermissionBoundary
+        - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionBoundaryPolicyName}'
+        - !Ref 'AWS::NoValue'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                # Confused-deputy protection: only the one rule below may have EventBridge assume
+                # this role. The ARN is built with !Sub from the rule NAME rather than
+                # !GetAtt PrUploadRule.Arn, because PrUploadRule already references this role via
+                # Targets[].RoleArn - a !GetAtt here would close the loop and CloudFormation would
+                # reject the template for circular dependency. Same technique as the CodeBuild
+                # project ARNs in the ConfigValidatorRole and SourceBuilderRole trust policies.
+                # A separate aws:SourceAccount condition would be redundant: the rule ARN already
+                # pins the partition, region, and account.
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${AcceleratorPrefix}-ConfigValidator-PrUpload'
+      Policies:
+        - PolicyName: StartValidationBuild
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Exactly one action on exactly one project. No BatchGetBuilds, no logs, no S3: the
+              # rule starts a build and nothing else.
+              - Sid: StartValidationBuild
+                Effect: Allow
+                Action: codebuild:StartBuild
+                Resource: !GetAtt ConfigValidatorProject.Arn
+      Tags:
+        - Key: Accelerator
+          Value: !Ref AcceleratorPrefix
+
+  PrUploadRule:
+    Type: AWS::Events::Rule
+    Properties:
+      # The buildspec's failure message names this rule, and PrUploadRuleRole's trust condition
+      # reconstructs this ARN from the same prefix. Keep the three in step.
+      Name: !Sub '${AcceleratorPrefix}-ConfigValidator-PrUpload'
+      Description: 'Starts LZA config validation when a PR archive is written to the fixed validation-bucket key.'
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - 'Object Created'
+        detail:
+          bucket:
+            name:
+              - !Ref ValidationBucket
+          object:
+            # A single exact string, not [{prefix: 'prs/'}, {suffix: '.zip'}]. Multiple values on
+            # one field in an event pattern are ALTERNATIVES, not a conjunction, so the prefix and
+            # suffix pair would have fired on anything under prs/ regardless of extension OR any
+            # .zip anywhere in the bucket. Event patterns have no $and, so an AND over two matchers
+            # on one field cannot be expressed by listing them; if a set of keys is ever needed the
+            # correct form is one {wildcard: 'prs/*.zip'} matcher per alternative.
+            #
+            # NOTE: 'prs/pr-config.zip' is a template constant that CloudFormation cannot factor
+            # into a shared value. It appears in ConfigValidatorProject's PR_ZIP_KEY environment
+            # variable, in the pre_build assertion that PR_ZIP_KEY was not overridden, here, and in
+            # the GitHubActionsUser s3:PutObject resource. Changing one without the others silently
+            # stops every build from starting.
+            key:
+              - 'prs/pr-config.zip'
+      Targets:
+        - Id: StartValidation
+          Arn: !GetAtt ConfigValidatorProject.Arn
+          RoleArn: !GetAtt PrUploadRuleRole.Arn
+          # The transformed input IS the StartBuild request body. projectName is not supplied:
+          # EventBridge derives it from the target ARN above. Nothing else appears here, which is
+          # what satisfies requirement 3.3's prohibition on buildspec, image, and source-location
+          # overrides - the request has no room for them.
+          #
+          # Only the S3-generated version-id crosses this boundary. Version-ids come from a
+          # URL-safe alphabet, so no attacker-chosen string is interpolated into the request body
+          # and the documented ambiguity about whether Input Path values are escaped cannot be
+          # reached. The object key is deliberately NOT passed; it is a template-owned constant on
+          # the project.
+          InputTransformer:
+            InputPathsMap:
+              versionId: '$.detail.object.version-id'
+            InputTemplate: |
+              {"environmentVariablesOverride":[{"name":"PR_ZIP_VERSION_ID","value":<versionId>,"type":"PLAINTEXT"}]}
 
   #
   # GitHub Actions identity + credentials
@@ -526,9 +1394,29 @@ Resources:
         rules_to_suppress:
           - id: W11
             reason: >
-              S3 PutObject is scoped to the PR validation bucket ARN; CodeBuild and Logs actions
-              are scoped to the validation project and its log group. The CloudWatch Logs
-              GetLogEvents resource requires a trailing wildcard for the project's log streams.
+              s3:PutObject names one exact object ARN, not a wildcard. The only resource pattern
+              here is the CloudWatch Logs one, whose trailing wildcard covers the log STREAMS
+              inside the validation project's single log group; GetLogEvents is a per-stream API
+              and stream names are generated per build, so they cannot be enumerated in the
+              template. codebuild:BatchGetBuilds and codebuild:ListBuildsForProject are scoped to
+              the validation project ARN and are both read-only.
+          - id: F10
+            reason: >
+              The policy is inline rather than a managed policy because it applies to exactly this
+              one identity and to no other principal, and versioning it with the user is desirable:
+              the grant and the identity it belongs to are created, updated, and deleted as one
+              unit, so the policy cannot outlive the user or drift from it. A managed policy would
+              add a separately-versioned object with no additional control. This finding is
+              structural to retaining an IAM user at all; migrating CI to GitHub OIDC federation
+              removes the user, the access key, and this finding together, and is explicitly out of
+              scope for this spec (see requirements.md Introduction and Requirement 6).
+          - id: F2000
+            reason: >
+              No group is used because there is exactly one principal of this kind in the account
+              and there is no second identity to share a grant with. A group would add a layer of
+              indirection between the user and its policy without changing what the credential can
+              do. As with F10 above, the real fix is to remove the IAM user entirely by moving to
+              GitHub OIDC federation, which is out of scope for this spec.
     Properties:
       UserName: !Sub '${AcceleratorPrefix}-ConfigValidator-GitHubActions-User'
       PermissionsBoundary: !If
@@ -536,22 +1424,55 @@ Resources:
         - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionBoundaryPolicyName}'
         - !Ref 'AWS::NoValue'
       Policies:
-        - PolicyName: S3UploadAndCodeBuildInvoke
+        # Requirement 3.1/3.5, 6.1, 6.2. codebuild:StartBuild is deliberately absent: the API
+        # accepts buildspecOverride, imageOverride, sourceLocationOverride, and
+        # privilegedModeOverride, and CodeBuild publishes no IAM condition keys for any of them, so
+        # granting it on a project is granting arbitrary code execution as that project's service
+        # role. PrUploadRuleRole above is now the only principal in the account that holds it, and
+        # it is assumable only by EventBridge on behalf of one rule. Nothing a human holds can
+        # start a build.
+        - PolicyName: S3UploadAndBuildDiscovery
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Effect: Allow
+              # Scoped to the single exact object ARN, not the prs/* prefix. Under design D2
+              # option B there is exactly one legal key, so a prefix grant would be strictly wider
+              # than anything the workflow needs. This is tighter than requirement 6.1's literal
+              # text ("scoped to .../prs/*"); the divergence is recorded in design.md under
+              # "Deviations from requirements".
+              #
+              # NOTE: 'prs/pr-config.zip' is a template constant that CloudFormation cannot factor
+              # into a shared value. It appears in ConfigValidatorProject's PR_ZIP_KEY environment
+              # variable, in the pre_build assertion that PR_ZIP_KEY was not overridden, in
+              # PrUploadRule's event pattern, and here. Changing one without the others silently
+              # breaks the trigger.
+              #
+              # No version-related read permission is needed: PutObject returns the VersionId of
+              # the object it just wrote in its own response, which is the value the workflow
+              # correlates builds against.
+              - Sid: UploadPrArchive
+                Effect: Allow
                 Action:
                   - s3:PutObject
-                Resource: !Sub '${ValidationBucket.Arn}/*'
-              - Effect: Allow
+                Resource: !Sub '${ValidationBucket.Arn}/prs/pr-config.zip'
+              # Read-only. ListBuildsForProject enumerates recent build IDs so the workflow can
+              # find the build EventBridge started; BatchGetBuilds reads their status and
+              # environment variables to match on PR_ZIP_VERSION_ID.
+              - Sid: DiscoverAndReadBuilds
+                Effect: Allow
                 Action:
-                  - codebuild:StartBuild
                   - codebuild:BatchGetBuilds
+                  - codebuild:ListBuildsForProject
+                Resource: !GetAtt ConfigValidatorProject.Arn
+              # Taken from the declared log group (Requirement 12.1) rather than reassembled from
+              # AcceleratorPrefix, so this grant cannot drift from the group the project actually
+              # writes to. !GetAtt returns arn:...:log-group:<name>:*, which is the log-group
+              # resource form and covers the per-build streams GetLogEvents reads.
+              - Sid: ReadValidationLogs
+                Effect: Allow
+                Action:
                   - logs:GetLogEvents
-                Resource:
-                  - !GetAtt ConfigValidatorProject.Arn
-                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${AcceleratorPrefix}-ConfigValidator:*'
+                Resource: !GetAtt ConfigValidatorLogGroup.Arn
       Tags:
         - Key: Accelerator
           Value: !Ref AcceleratorPrefix
@@ -560,12 +1481,23 @@ Resources:
     Type: AWS::IAM::AccessKey
     Properties:
       UserName: !Ref GitHubActionsUser
+      # Requirement 6.3. Incrementing AccessKeySerial replaces this key on the next stack update;
+      # the previous key is deleted as part of the same update, so rotation needs no stack
+      # recreation and leaves no orphaned credential.
+      Serial: !Ref AccessKeySerial
 
   GitHubActionsCredentialsSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
       Name: !Sub '${AcceleratorPrefix}-ConfigValidator-GitHubActions'
-      Description: 'GitHub Actions credentials for the LZA Config Validator. Consume to set repository secrets.'
+      # Requirement 6.5. The serial is recorded in the description so an operator can tell, without
+      # reading the secret value, whether the stored credential is the one the current
+      # AccessKeySerial produced.
+      Description: !Sub >-
+        GitHub Actions credentials for the LZA Config Validator (access key serial
+        ${AccessKeySerial}). Consume to set repository secrets. This is a long-lived credential:
+        it grants s3:PutObject on one object key and read-only CodeBuild and Logs access, and
+        nothing else.
       SecretString: !Sub '{"AWS_ACCESS_KEY_ID":"${GitHubActionsAccessKey}","AWS_SECRET_ACCESS_KEY":"${GitHubActionsAccessKey.SecretAccessKey}"}'
       Tags:
         - Key: Accelerator

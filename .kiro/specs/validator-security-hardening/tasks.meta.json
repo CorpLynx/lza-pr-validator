@@ -1,0 +1,674 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 Add the new parameters": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376638
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552390329
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788555887416
+      }
+    ],
+    "1.2 Add the `Conditions` and `Rules` blocks": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376763
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788555892041
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788556039240
+      }
+    ],
+    "2.1 Narrow the Organizations, DynamoDB, KMS, and SSM statements": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376817
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788556043459
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788556873507
+      }
+    ],
+    "2.2 Make the cross-account grant conditional and org-bound": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376852
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788556883555
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557264155
+      }
+    ],
+    "2.3 Set `ACCELERATOR_SKIP_DYNAMODB_LOOKUP` on the validation project": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376882
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557274362
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557339333
+      }
+    ],
+    "2.4 Correct the `cfn_nag` suppression reasons": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376916
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557342320
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557466447
+      }
+    ],
+    "3. Add confused-deputy conditions to the service trust policies": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376967
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557470525
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557653592
+      }
+    ],
+    "4. Create the member-account read-only role template": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552376989
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557657597
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788558006317
+      }
+    ],
+    "5. Verify Phase 1": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377014
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788558009125
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788571461573
+      }
+    ],
+    "6.1 Add `tooling/install-cfn-guard.sh`": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377047
+      },
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788571465029
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788612171916
+      }
+    ],
+    "6.2 Consolidate the yamllint configuration": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377071
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788612174828
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788612876250
+      }
+    ],
+    "6.3 Add a `make publish-tooling` target": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377097
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788612880177
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613133910
+      }
+    ],
+    "7.1 Extend the source builder buildspec": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377122
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613136814
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613313247
+      }
+    ],
+    "7.2 Grant and scope the new permissions": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377149
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613316195
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613489524
+      }
+    ],
+    "8. Restrict writes to the source bucket": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377171
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613492560
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613712775
+      }
+    ],
+    "9. Verify Phase 2": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377198
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613715545
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788614732425
+      }
+    ],
+    "10. **Gating spike:** prove the EventBridge environment-variable override": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377251
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788614747186
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788616363842
+      }
+    ],
+    "11.1 Switch to `NO_SOURCE` with an inline buildspec": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377279
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788616367078
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788616815326
+      }
+    ],
+    "11.2 Delete `buildspec.yml` and update everything that references it": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377305
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788616818817
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788617273808
+      }
+    ],
+    "12.1 Enable EventBridge notifications on the validation bucket": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377331
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788617277926
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788617581378
+      }
+    ],
+    "12.2 Create the rule and its role": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377364
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788617585478
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788621291978
+      }
+    ],
+    "13. Narrow the CI identity's policy": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377390
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788621295454
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788626621083
+      }
+    ],
+    "14.1 Replace the start-build step with build discovery": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377448
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788626624277
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788627251324
+      }
+    ],
+    "14.2 Bound and simplify the log stream, and add the summary": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377497
+      },
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788627254424
+      }
+    ],
+    "14.3 Tighten packaging and triggers": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377520
+      }
+    ],
+    "15. Verify Phase 3": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377548
+      }
+    ],
+    "16. Establish the script's safety baseline and layout": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377571
+      }
+    ],
+    "17. Add archive intake as data": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377596
+      }
+    ],
+    "18. Add bundle integrity verification": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377617
+      }
+    ],
+    "19. Replace the version gate": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377649
+      }
+    ],
+    "20. Point Layers 1 and 4 at trusted inputs and make Layer 4 fail closed": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377672
+      }
+    ],
+    "21. Add the cross-account notice": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377698
+      }
+    ],
+    "22. Verify Phase 4": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377721
+      }
+    ],
+    "23. Harden both functional buckets": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377749
+      }
+    ],
+    "24. Add the access logging bucket": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377772
+      }
+    ],
+    "25. Add log groups and concurrency limits": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377798
+      }
+    ],
+    "26. Create the notification channel": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377820
+      }
+    ],
+    "27. Add the detection rules": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377841
+      }
+    ],
+    "28. Verify Phase 6": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377871
+      }
+    ],
+    "29. Fix the temporary deletion role": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377896
+      }
+    ],
+    "30. Remove `eval`": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377921
+      }
+    ],
+    "31. Make org-policy teardown prefix-scoped and warn first": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377948
+      }
+    ],
+    "32. Strengthen confirmations and matching": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552377981
+      }
+    ],
+    "33. Verify Phase 7": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378006
+      }
+    ],
+    "34. Pin all third-party dependencies": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378034
+      }
+    ],
+    "35. Add job timeouts": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378057
+      }
+    ],
+    "36. Add the CloudFormation loader helper": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378081
+      }
+    ],
+    "37. Add the IAM invariant tests": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378103
+      }
+    ],
+    "38. Add the version-gate regression test": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378130
+      }
+    ],
+    "39. Add fixture coverage": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378156
+      }
+    ],
+    "40. Wire the tests up": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378181
+      }
+    ],
+    "41. Correct `README.md`": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378238
+      }
+    ],
+    "42. Update the supporting docs": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378262
+      }
+    ],
+    "43. Full local gate": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378287
+      }
+    ],
+    "44. Sandbox end-to-end": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378313
+      }
+    ],
+    "45. Adversarial verification": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788552378336
+      }
+    ],
+    "1. Add parameters, conditions, and guardrail rules to `lza-config-validator.yaml`": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788556039331
+      }
+    ],
+    "2. Rewrite the synth role policy to the measured minimum": [
+      {
+        "executionId": "ad39e529-377c-439c-a0c0-5b1a09c8e72b",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788557466494
+      }
+    ],
+    "6. Establish the `tooling/` prefix payload": [
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613134028
+      }
+    ],
+    "7. Publish and verify the bundle digest": [
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788613489607
+      }
+    ],
+    "11. Convert the validation project to a template-owned buildspec": [
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788617273937
+      }
+    ],
+    "12. Add the event-driven trigger": [
+      {
+        "executionId": "0d29ed2d-6c6c-4666-9b77-87845a748af9",
+        "chatSessionId": "sess_71e90135-b462-4c56-b8d9-69b1566d576e",
+        "timestamp": 1788621292046
+      }
+    ]
+  }
+}

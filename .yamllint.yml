@@ -1,14 +1,34 @@
+# Single source of YAML lint rules for this repository AND for Layer 1 of the
+# validator (scripts/validate-config-pr.sh). Published to the source bucket as
+# `tooling/yamllint.yml` so the build reads it from a trusted location instead of
+# carrying its own inline `-d` rule string.
+#
+# Consumed by:
+#   - `make yaml` / .github/workflows/ci.yml  (this repo's own YAML)
+#   - Layer 1 in scripts/validate-config-pr.sh (consumer LZA configuration)
+#
+# Rules are the yamllint defaults except where noted below. Each relaxation is
+# deliberate: it exists because the rule fails on legitimate LZA configuration or
+# CloudFormation style, not because the checked-in files could not satisfy it.
 extends: default
 
 rules:
+  # ARNs, policy documents, and !Sub expressions routinely exceed any sane column
+  # limit, and wrapping them hurts readability.
   line-length: disable
+
+  # LZA configuration files and CloudFormation templates are single-document and
+  # conventionally written without a leading `---`.
   document-start: disable
-  comments: disable
-  empty-lines: disable
-  trailing-spaces: disable
+
+  # `on:` in GitHub Actions workflows is read as a truthy key. Values are still
+  # checked, so `yes`/`no` in place of `true`/`false` is still reported.
   truthy:
-    # GitHub Actions uses `on:` which yamllint reads as a truthy key
     check-keys: false
+
+  # Both indented and non-indented block sequences are common and valid in LZA
+  # configuration; sequence indentation is a style choice, not a defect. Indent
+  # width must still be consistent within a file.
   indentation:
     spaces: consistent
     indent-sequences: whatever

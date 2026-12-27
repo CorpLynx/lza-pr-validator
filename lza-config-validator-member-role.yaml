@@ -1,0 +1,218 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Landing Zone Accelerator Config Validator - member-account read-only lookup role. Deploy as a
+  CloudFormation StackSet to the accounts the validator synthesises against, then set
+  globalConfig.managementAccountAccessRole to this role name. Grants only ec2:DescribeVpcs,
+  ec2:DescribeVpcEndpoints, ssm:GetParameter, ssm:GetParameters and sts:GetCallerIdentity.
+  CAVEAT - a real Control Tower LZA installation needs an administrative role
+  (AWSControlTowerExecution) in every member account for its own deployments, so pointing
+  managementAccountAccessRole at this read-only role is only suitable for validation-only
+  organizations that never run the LZA pipeline itself.
+
+# ---------------------------------------------------------------------------------------------
+# Deployment
+#
+#   This template is the member-account half of lza-config-validator.yaml. Deploy it as a
+#   service-managed CloudFormation StackSet from the organization management account (or a
+#   delegated administrator), targeting the organizational units whose accounts the validator
+#   reads during synthesis. IAM roles are global, so deploy to exactly ONE region per account;
+#   a second region would collide on RoleName.
+#
+#   Then, in the configuration under validation:
+#
+#     globalConfig.yaml
+#       managementAccountAccessRole: <the RoleName parameter value>
+#
+#   With that in place the tooling-account stack can be deployed with
+#   EnableCrossAccountLookups=true and ManagementAccountAccessRole set to the same name, and the
+#   synth role's cross-account grant reaches nothing but the five read-only actions below.
+#
+# Caveat - why this is not a general-purpose answer
+#
+#   globalConfig.managementAccountAccessRole is not only read by the validator. The LZA pipeline
+#   itself assumes that role to deploy stacks into member accounts, which requires administrative
+#   permissions - in a Control Tower landing zone it is AWSControlTowerExecution. Repointing it at
+#   this role would break the real installation. This template is therefore for validation-only
+#   organizations: a sandbox or CI organization whose configuration is synthesised but never
+#   deployed. Organizations that do run the LZA pipeline should leave
+#   EnableCrossAccountLookups=false (the default) instead, which the design shows is viable unless
+#   security-config.yaml uses resourcePolicyEnforcement network-perimeter VPC/VPCE lookups.
+#
+#   See .kiro/specs/validator-security-hardening/design.md D3 for the full reasoning.
+# ---------------------------------------------------------------------------------------------
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Accelerator Settings
+        Parameters:
+          - AcceleratorPrefix
+          - AcceleratorSsmPrefix
+          - RoleName
+      - Label:
+          default: Trust Settings
+        Parameters:
+          - ToolingAccountId
+          - OrganizationId
+      - Label:
+          default: Security Options
+        Parameters:
+          - PermissionBoundaryPolicyName
+    ParameterLabels:
+      AcceleratorPrefix:
+        default: Accelerator Resource name prefix
+      AcceleratorSsmPrefix:
+        default: Accelerator SSM parameter path prefix
+      RoleName:
+        default: Lookup role name
+      ToolingAccountId:
+        default: Validator tooling account ID
+      OrganizationId:
+        default: AWS Organization ID
+      PermissionBoundaryPolicyName:
+        default: Permission boundary policy name (optional)
+
+Parameters:
+  AcceleratorPrefix:
+    Type: String
+    Default: 'AWSAccelerator'
+    AllowedPattern: '[A-Za-z0-9-]+'
+    MaxLength: 15
+    Description: >
+      The AcceleratorPrefix used by the tooling-account validator stack. Used to derive the synth
+      role ARN this role trusts: <prefix>-ConfigValidator-Synth-Role. Must match the value passed
+      to lza-config-validator.yaml.
+
+  AcceleratorSsmPrefix:
+    Type: String
+    Default: '/accelerator'
+    AllowedPattern: '\/[a-zA-Z0-9-]+'
+    Description: >
+      SSM parameter path prefix (with leading slash) that scopes the ssm:GetParameter grant.
+      Match your LZA installer (default: /accelerator).
+
+  RoleName:
+    Type: String
+    Default: 'AWSAccelerator-ConfigValidator-Lookup-Role'
+    AllowedPattern: '[\w+=,.@-]+'
+    MaxLength: 64
+    Description: >
+      Name of the role created in this account. This value goes into
+      globalConfig.managementAccountAccessRole in the configuration under validation, so it must be
+      identical in every account the StackSet targets, and must match the
+      ManagementAccountAccessRole parameter of the tooling-account stack.
+
+  ToolingAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+    Description: >
+      Account ID of the tooling account where lza-config-validator.yaml is deployed. Only the
+      config validator synth role in that account may assume this role.
+
+  OrganizationId:
+    Type: String
+    AllowedPattern: 'o-[a-z0-9]{10,32}'
+    Description: >
+      AWS Organization ID (e.g. o-xxxxxxxxxx). Required: the trust policy is conditioned on
+      aws:PrincipalOrgID so that a recreated or spoofed principal ARN outside this organization
+      cannot assume the role.
+
+  PermissionBoundaryPolicyName:
+    Type: String
+    Default: ''
+    AllowedPattern: '|[\w+=,.@-]+'
+    Description: >
+      Optional IAM permission boundary policy name applied to the role this stack creates. The
+      policy must already exist in this account. Mirrors the tooling-account stack's parameter of
+      the same name. Leave blank to skip.
+
+Conditions:
+  UsePermissionBoundary: !Not [!Equals [!Ref PermissionBoundaryPolicyName, '']]
+
+Resources:
+  # Read-only lookup role. The action list is the complete set of cross-account calls LZA makes
+  # during validate-config and cdk synth:
+  #   ec2:DescribeVpcs / ec2:DescribeVpcEndpoints  loadVpcIds, loadVpcEndpointIds
+  #                                                (accelerator/utils/app-utils.ts:497-545)
+  #   ssm:GetParameter / ssm:GetParameters         getCentralLogBucketKmsKeyArn
+  #                                                (accelerator/lib/accelerator.ts:1213-1241)
+  #   sts:GetCallerIdentity                        credential sanity check after assumption
+  # Nothing else is granted, and no write action is granted.
+  ConfigValidatorLookupRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W11
+            reason: >
+              Two statements require a wildcard resource: ec2:DescribeVpcs/DescribeVpcEndpoints
+              (Ec2NetworkLookups) and sts:GetCallerIdentity (STSIdentity). Both are account-scoped
+              read-only APIs that do not support resource-level permissions. The SSM statement is
+              scoped to the accelerator parameter path.
+          - id: W28
+            reason: >
+              An explicit RoleName is required. The name is read from
+              globalConfig.managementAccountAccessRole and must therefore be identical and
+              predictable in every account the StackSet targets, which a generated name cannot be.
+    Properties:
+      RoleName: !Ref RoleName
+      Description: !Sub >-
+        Read-only lookup role assumed by the LZA config validator synth role in account
+        ${ToolingAccountId}. Suitable for globalConfig.managementAccountAccessRole in
+        validation-only organizations.
+      PermissionsBoundary: !If
+        - UsePermissionBoundary
+        - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionBoundaryPolicyName}'
+        - !Ref 'AWS::NoValue'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              # The tooling account's synth role, by exact ARN. Derived with !Sub rather than
+              # taken as a parameter so it cannot drift from the tooling-account stack's naming.
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${ToolingAccountId}:role/${AcceleratorPrefix}-ConfigValidator-Synth-Role'
+            Action: sts:AssumeRole
+            # Defence in depth. The Principal above already names one role in one account, but if
+            # that role is deleted the ARN can be reused, and aws:PrincipalOrgID keeps the trust
+            # inside this organization if it ever is.
+            Condition:
+              StringEquals:
+                'aws:PrincipalOrgID': !Ref OrganizationId
+      Policies:
+        - PolicyName: ConfigValidatorLookupPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Ec2NetworkLookups
+                Effect: Allow
+                Action:
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeVpcEndpoints
+                Resource: '*'
+              - Sid: SSMParameterRead
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter${AcceleratorSsmPrefix}/*'
+              - Sid: STSIdentity
+                Effect: Allow
+                Action:
+                  - sts:GetCallerIdentity
+                Resource: '*'
+      Tags:
+        - Key: Accelerator
+          Value: !Ref AcceleratorPrefix
+
+Outputs:
+  LookupRoleArn:
+    Description: 'ARN of the read-only lookup role created in this account'
+    Value: !GetAtt ConfigValidatorLookupRole.Arn
+  ManagementAccountAccessRoleValue:
+    Description: 'Value to set for globalConfig.managementAccountAccessRole in the configuration under validation'
+    Value: !Ref RoleName
+  TrustedPrincipalArn:
+    Description: 'The only principal permitted to assume this role'
+    Value: !Sub 'arn:${AWS::Partition}:iam::${ToolingAccountId}:role/${AcceleratorPrefix}-ConfigValidator-Synth-Role'

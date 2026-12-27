@@ -26,12 +26,17 @@ jobs:
         run: pip install --quiet cfn-lint
 
       - name: cfn-lint
-        run: cfn-lint lza-config-validator.yaml
+        run: cfn-lint lza-config-validator.yaml lza-config-validator-member-role.yaml
 
       - name: cfn-nag security scan
         uses: stelligent/cfn_nag@master
         with:
           input_path: lza-config-validator.yaml
+
+      - name: cfn-nag security scan (member role template)
+        uses: stelligent/cfn_nag@master
+        with:
+          input_path: lza-config-validator-member-role.yaml
 
   yaml:
     name: YAML lint
@@ -46,7 +51,8 @@ jobs:
         run: pip install --quiet yamllint
       - name: yamllint (config + tooling)
         run: |
-          yamllint -c .yamllint.yml example-config/ buildspec.yml lza-config-validator.yaml
+          yamllint -c .yamllint.yml example-config/ \
+            lza-config-validator.yaml lza-config-validator-member-role.yaml
 
   shell:
     name: Shell lint + syntax
@@ -56,10 +62,10 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh tooling/*.sh
       - name: bash syntax check
         run: |
-          for f in scripts/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh tooling/*.sh; do bash -n "$f"; done
 
   naming:
     name: Prefix-derivation + partition portability tests
