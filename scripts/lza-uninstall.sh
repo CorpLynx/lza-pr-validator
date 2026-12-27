@@ -36,6 +36,27 @@
 #     middle-truncated to fit. Set NO_COLOR=1 (or pipe/redirect) for plain
 #     logs, and LZA_COLS=<n> to force a specific width.
 #
+# TEMPORARY DELETION ROLE:
+#   Stacks whose original cdk-accel-cfn-exec-role has already been removed cannot be
+#   deleted without a service role, so the script creates one per account
+#   (lza-uninstall-cfn-deletion-role). That role is scoped, not administrative:
+#     - Its trust policy allows only cloudformation.amazonaws.com, and only when
+#       aws:SourceAccount equals the account the role lives in (the account that owns
+#       the stack CloudFormation is acting for), so it cannot be borrowed by a stack
+#       in another account.
+#     - It carries a scoped inline policy - not AdministratorAccess - granting the
+#       describe/delete verbs (plus the few detach/disassociate/modify verbs some
+#       deletions require) for the resource types LZA stacks own. It cannot create
+#       resources, cannot alter IAM trust or key policies, and cannot read object,
+#       secret, or parameter values.
+#     - Every account a role is established in is tracked, and a trap on EXIT, INT,
+#       and TERM removes it from each of them, so an interrupted or failed run does
+#       not leave the role behind.
+#   Caveat: customizations-config.yaml can place arbitrary resource types into an LZA
+#   stack, so no enumerated policy can be proven sufficient for every deployment. When
+#   a stack delete fails, the retry re-issues it with the caller's own credentials
+#   instead of the role, so a gap in the grant cannot leave a half-deleted stack.
+#
 # USAGE:
 #   ./scripts/lza-uninstall.sh [options]
 #     --execute                 Actually perform deletions (default: dry-run)
@@ -234,9 +255,14 @@ drop_validator() {
 
 # ---------------------------------------------------------------------------
 # Action runner (quick, fire-and-forget deletions)
-#   run_del "<noun>" "<command...>"
+#   run_del "<noun>" <command> [arg...]
 #     dry-run : "Would remove <noun>"
 #     execute : "Removing <noun>... ok | already gone | failed" (+error if -v)
+#
+# The command is passed as separate positional arguments and invoked as "$@", not
+# built into a string and eval'd. Resource names reaching these arguments come from
+# AWS API output, so under eval a name containing a quote or $(...) would be shell
+# code executed with the caller's administrative credentials mid-teardown.
 # ---------------------------------------------------------------------------
 run_del() {
   local noun="$1"; shift
@@ -246,9 +272,7 @@ run_del() {
   fi
   printf "Removing %s... " "$(fit "$noun" "$(avail_for 29)")"
   local out rc
-  # Commands are pre-composed strings (single-quoted args); eval runs them.
-  # shellcheck disable=SC2294
-  out=$(eval "$@" 2>&1); rc=$?
+  out=$("$@" 2>&1); rc=$?
   if [ "$rc" -eq 0 ]; then
     printf "%sok%s\n" "$c_grn" "$c_rst"
     return 0
@@ -328,29 +352,190 @@ is_validator() {
 # --- Ensure a CloudFormation deletion role exists (fallback for stacks whose
 #     original cdk-accel-cfn-exec-role was already removed). ---
 DELETION_ROLE_NAME="lza-uninstall-cfn-deletion-role"
+DELETION_ROLE_POLICY_NAME="lza-uninstall-stack-deletion"
 DELETION_ROLE_ARN=""
+# Accounts the role has been established in, so the EXIT/INT/TERM trap can remove
+# every one of them. Only ever appended to from the main shell (ensure_deletion_role
+# is called directly from main, never inside a pipeline, subshell, or $(...)) - an
+# append from a subshell would be invisible here and the trap would clean up nothing.
+DELETION_ROLE_ACCOUNTS=()
+
+# Trust policy for the deletion role. CloudFormation is the only principal, and
+# aws:SourceAccount pins it to the account that owns the stack being deleted - which
+# is this account, since CloudFormation assumes a stack's service role on behalf of
+# the stack's own account. Without the condition the role is a confused-deputy
+# target: any CloudFormation stack that could name this ARN could use it.
+deletion_role_trust() {
+  printf '%s' "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"cloudformation.amazonaws.com\"},\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"$1\"}}}]}"
+}
+
+# Inline policy for the deletion role, replacing AdministratorAccess.
+#
+# Deleting a stack needs permission to delete every resource type in it, so this is
+# necessarily wide across services - but it is narrow in verbs. It grants no Create*
+# or Put*, so the role cannot provision anything; no iam:Update* (iam:UpdateAssumeRolePolicy
+# alone would be a role-takeover primitive) and no kms:PutKeyPolicy; and no value-reading
+# actions (s3:GetObject, secretsmanager:GetSecretValue, ssm:GetParameter), so it cannot
+# be used to read data. Non-Delete verbs appear only where a deletion genuinely needs
+# them: an AWS::EC2::VPCDHCPOptionsAssociation is deleted by associating "default",
+# a Config recorder must be stopped, a trail must stop logging.
+# organizations:Delete* is deliberately not granted (it contains DeleteOrganization);
+# only DeletePolicy/DetachPolicy are.
+deletion_role_policy() {
+  printf '%s' '{"Version":"2012-10-17","Statement":[
+{"Sid":"StackOperations","Effect":"Allow","Resource":"*","Action":["cloudformation:DeleteStack","cloudformation:DeleteChangeSet","cloudformation:DescribeStack*","cloudformation:DescribeChangeSet","cloudformation:GetTemplate*","cloudformation:ListStack*","cloudformation:ListChangeSets","cloudformation:RollbackStack","cloudformation:SignalResource","cloudformation:UpdateTerminationProtection"]},
+{"Sid":"DeleteLzaResourceTypes","Effect":"Allow","Resource":"*","Action":[
+"access-analyzer:Delete*","access-analyzer:Get*","access-analyzer:List*",
+"acm:Delete*","acm:Describe*","acm:List*",
+"application-autoscaling:Delete*","application-autoscaling:Deregister*","application-autoscaling:Describe*",
+"autoscaling:Delete*","autoscaling:Describe*","autoscaling:Detach*",
+"backup:Delete*","backup:Describe*","backup:Disassociate*","backup:List*",
+"budgets:Delete*","budgets:Describe*","budgets:View*",
+"cloudtrail:Delete*","cloudtrail:Describe*","cloudtrail:List*","cloudtrail:StopLogging",
+"cloudwatch:Delete*","cloudwatch:Describe*","cloudwatch:Disable*","cloudwatch:List*",
+"codebuild:BatchGet*","codebuild:Delete*","codebuild:List*",
+"codecommit:Delete*","codecommit:Get*","codecommit:List*",
+"codepipeline:Delete*","codepipeline:Get*","codepipeline:List*",
+"config:Delete*","config:Describe*","config:List*","config:StopConfigurationRecorder",
+"detective:Delete*","detective:Disassociate*","detective:List*",
+"directconnect:Delete*","directconnect:Describe*",
+"ds:Delete*","ds:Describe*","ds:Disable*",
+"dynamodb:DeleteTable","dynamodb:Describe*","dynamodb:List*",
+"ec2:AssociateDhcpOptions","ec2:Delete*","ec2:Deregister*","ec2:Describe*","ec2:Detach*","ec2:Disable*","ec2:Disassociate*","ec2:Modify*","ec2:Reject*","ec2:Release*","ec2:Revoke*","ec2:Terminate*",
+"ecr:BatchDelete*","ecr:Delete*","ecr:Describe*",
+"ecs:Delete*","ecs:Deregister*","ecs:Describe*","ecs:List*",
+"elasticloadbalancing:Delete*","elasticloadbalancing:Deregister*","elasticloadbalancing:Describe*",
+"events:Delete*","events:Describe*","events:Disable*","events:List*","events:Remove*",
+"firehose:Delete*","firehose:Describe*","firehose:List*",
+"fms:Delete*","fms:Disassociate*","fms:Get*","fms:List*",
+"guardduty:Delete*","guardduty:Disassociate*","guardduty:Get*","guardduty:List*",
+"iam:Delete*","iam:Detach*","iam:Get*","iam:List*","iam:PassRole","iam:Remove*","iam:Untag*",
+"identitystore:Delete*","identitystore:Describe*","identitystore:List*",
+"inspector2:Disable*","inspector2:Get*","inspector2:List*",
+"kinesis:Delete*","kinesis:Describe*","kinesis:List*",
+"kms:DeleteAlias","kms:DeleteImportedKeyMaterial","kms:Describe*","kms:DisableKey*","kms:List*","kms:ScheduleKeyDeletion","kms:UntagResource",
+"lambda:Delete*","lambda:Get*","lambda:List*","lambda:Remove*",
+"logs:Delete*","logs:Describe*","logs:DisassociateKmsKey","logs:List*","logs:Untag*",
+"macie2:Delete*","macie2:Disable*","macie2:Disassociate*","macie2:Get*","macie2:List*",
+"network-firewall:Delete*","network-firewall:Describe*","network-firewall:Disassociate*","network-firewall:List*",
+"networkmanager:Delete*","networkmanager:Deregister*","networkmanager:Disassociate*","networkmanager:Get*","networkmanager:List*",
+"organizations:DeletePolicy","organizations:Describe*","organizations:DetachPolicy","organizations:List*",
+"ram:Delete*","ram:Disassociate*","ram:Get*","ram:List*",
+"route53:ChangeResourceRecordSets","route53:ChangeTagsForResource","route53:Delete*","route53:Disassociate*","route53:Get*","route53:List*",
+"route53resolver:Delete*","route53resolver:Disassociate*","route53resolver:Get*","route53resolver:List*",
+"s3:AbortMultipartUpload","s3:DeleteBucket*","s3:DeleteObject*","s3:GetBucket*","s3:ListBucket*",
+"secretsmanager:DeleteResourcePolicy","secretsmanager:DeleteSecret","secretsmanager:DescribeSecret","secretsmanager:ListSecrets","secretsmanager:RemoveRegionsFromReplication",
+"securityhub:BatchDisableStandards","securityhub:Delete*","securityhub:Disable*","securityhub:Disassociate*","securityhub:Get*","securityhub:List*",
+"servicecatalog:Delete*","servicecatalog:Describe*","servicecatalog:Disassociate*","servicecatalog:List*",
+"sns:Delete*","sns:Get*","sns:List*","sns:Unsubscribe",
+"sqs:Delete*","sqs:Get*","sqs:List*",
+"ssm:Delete*","ssm:Deregister*","ssm:Describe*","ssm:ListTagsForResource","ssm:Remove*",
+"sso:Delete*","sso:Describe*","sso:Detach*","sso:List*",
+"states:Delete*","states:Describe*","states:List*",
+"wafv2:Delete*","wafv2:Disassociate*","wafv2:Get*","wafv2:List*"]}]}'
+}
+
+# Record an account whose deletion role the trap must remove. Idempotent.
+track_deletion_role_account() {
+  local a
+  for a in "${DELETION_ROLE_ACCOUNTS[@]:-}"; do
+    [ "$a" = "$1" ] && return 0
+  done
+  DELETION_ROLE_ACCOUNTS+=("$1")
+}
+
+# Forget an account whose deletion role has already been removed, so the trap does
+# not try a second time (and so running the trap twice is a no-op).
+untrack_deletion_role_account() {
+  local a kept=()
+  for a in "${DELETION_ROLE_ACCOUNTS[@]:-}"; do
+    [ -z "$a" ] && continue
+    [ "$a" = "$1" ] && continue
+    kept+=("$a")
+  done
+  DELETION_ROLE_ACCOUNTS=("${kept[@]:-}")
+}
+
 ensure_deletion_role() {
   local acct="$1"
   DELETION_ROLE_ARN="arn:${PARTITION}:iam::${acct}:role/${DELETION_ROLE_NAME}"
+  # Track before creating, and also when the role already exists: a role left over
+  # from an earlier interrupted run is exactly what the trap should clean up.
+  track_deletion_role_account "$acct"
   if aws iam get-role --role-name "$DELETION_ROLE_NAME" >/dev/null 2>&1; then
     return 0
   fi
-  local trust='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-  run_act "Would create temp deletion role ${DELETION_ROLE_NAME}" \
-          "Creating temp deletion role ${DELETION_ROLE_NAME}" \
-          "aws iam create-role --role-name '$DELETION_ROLE_NAME' --assume-role-policy-document '$trust'"
-  run_act "Would attach AdministratorAccess to ${DELETION_ROLE_NAME}" \
-          "Attaching AdministratorAccess to ${DELETION_ROLE_NAME}" \
-          "aws iam attach-role-policy --role-name '$DELETION_ROLE_NAME' --policy-arn arn:${PARTITION}:iam::aws:policy/AdministratorAccess"
+  run_act "Would create scoped deletion role ${DELETION_ROLE_NAME}" \
+          "Creating scoped deletion role ${DELETION_ROLE_NAME}" \
+          "aws iam create-role --role-name '$DELETION_ROLE_NAME' --assume-role-policy-document '$(deletion_role_trust "$acct")'"
+  run_act "Would attach scoped deletion policy to ${DELETION_ROLE_NAME}" \
+          "Attaching scoped deletion policy to ${DELETION_ROLE_NAME}" \
+          "aws iam put-role-policy --role-name '$DELETION_ROLE_NAME' --policy-name '$DELETION_ROLE_POLICY_NAME' --policy-document '$(deletion_role_policy)'"
   if [ "$EXECUTE" = true ]; then sleep 8; fi   # IAM propagation
 }
+
 cleanup_deletion_role() {
   if aws iam get-role --role-name "$DELETION_ROLE_NAME" >/dev/null 2>&1; then
+    run_act "Would remove scoped deletion policy from ${DELETION_ROLE_NAME}" \
+            "Removing scoped deletion policy from ${DELETION_ROLE_NAME}" \
+            "aws iam delete-role-policy --role-name '$DELETION_ROLE_NAME' --policy-name '$DELETION_ROLE_POLICY_NAME'"
     run_act "Would remove temp deletion role ${DELETION_ROLE_NAME}" \
             "Removing temp deletion role ${DELETION_ROLE_NAME}" \
-            "aws iam detach-role-policy --role-name '$DELETION_ROLE_NAME' --policy-arn arn:${PARTITION}:iam::aws:policy/AdministratorAccess; aws iam delete-role --role-name '$DELETION_ROLE_NAME'"
+            "aws iam delete-role --role-name '$DELETION_ROLE_NAME'"
   fi
 }
+
+# ---------------------------------------------------------------------------
+# Deletion-role cleanup trap
+#
+# The role must never outlive the run, including when the run is interrupted or
+# aborts early, so cleanup is driven from traps on EXIT, INT, and TERM rather than
+# from the happy path alone. Rules this obeys:
+#   - runs at most once, however many signals arrive;
+#   - never changes the script's exit status (the original status is captured before
+#     cleanup and re-raised after it, and every cleanup command is allowed to fail);
+#   - safe to run again: accounts are untracked as they are cleaned.
+# ---------------------------------------------------------------------------
+DELETION_ROLE_CLEANUP_DONE=false
+
+cleanup_all_deletion_roles() {
+  [ "$DELETION_ROLE_CLEANUP_DONE" = true ] && return 0
+  DELETION_ROLE_CLEANUP_DONE=true
+  local acct pending=()
+  for acct in "${DELETION_ROLE_ACCOUNTS[@]:-}"; do
+    [ -n "$acct" ] && pending+=("$acct")
+  done
+  [ "${#pending[@]}" -eq 0 ] && return 0
+  step "Removing the temporary deletion role (${#pending[@]} account(s))"
+  for acct in "${pending[@]}"; do
+    if assume_into "$acct"; then
+      cleanup_deletion_role || warn "could not fully remove ${DELETION_ROLE_NAME} in ${acct}"
+    else
+      warn "could not assume into ${acct}; remove ${DELETION_ROLE_NAME} there manually"
+    fi
+    untrack_deletion_role_account "$acct"
+    clear_creds
+  done
+  return 0
+}
+
+# $1 = the status that triggered the exit, captured before any cleanup runs.
+on_exit() {
+  local rc="$1"
+  cleanup_all_deletion_roles || true
+  exit "$rc"
+}
+# $1 = signal number, so the script reports the conventional 128+signo.
+on_signal() {
+  local signo="$1"
+  printf "\n"
+  warn "interrupted (signal ${signo}); cleaning up before exit"
+  cleanup_all_deletion_roles || true
+  exit $((128 + signo))
+}
+trap 'on_exit $?' EXIT
+trap 'on_signal 2' INT
+trap 'on_signal 15' TERM
 
 # List AWSAccelerator-* stacks in a region, excluding CDKToolkit and (optionally) the validator.
 list_lza_stacks() {
@@ -375,13 +560,19 @@ stack_resource_count() {
 
 # Issue (best-effort) deletion of a single stack: disable termination protection,
 # then delete via the fallback deletion role, else a plain delete.
+# $3 = "no-role" to skip the deletion role and delete with the caller's own
+# credentials. The deletion role's policy is scoped, so it may be missing a verb for
+# a resource type placed in an LZA stack by customizations-config.yaml; the retry
+# path escalates this way rather than leaving a stack half-deleted.
 issue_stack_delete() {
-  local region="$1" stack="$2"
+  local region="$1" stack="$2" mode="${3:-}"
   aws cloudformation update-termination-protection --no-enable-termination-protection \
     --stack-name "$stack" --region "$region" >/dev/null 2>&1 || true
-  aws cloudformation delete-stack --stack-name "$stack" --region "$region" \
-    --role-arn "$DELETION_ROLE_ARN" >/dev/null 2>&1 \
-    || aws cloudformation delete-stack --stack-name "$stack" --region "$region" >/dev/null 2>&1 \
+  if [ "$mode" != "no-role" ]; then
+    aws cloudformation delete-stack --stack-name "$stack" --region "$region" \
+      --role-arn "$DELETION_ROLE_ARN" >/dev/null 2>&1 && return 0
+  fi
+  aws cloudformation delete-stack --stack-name "$stack" --region "$region" >/dev/null 2>&1 \
     || true
 }
 
@@ -451,7 +642,9 @@ teardown_stacks_in_region() {
             aws s3api delete-bucket-policy --bucket "$bkt" >/dev/null 2>&1 || true
             empty_bucket "$bkt"
           done
-          issue_stack_delete "$region" "$s"
+          # Retry without the scoped deletion role: if the failure was an AccessDenied
+          # the role's policy did not anticipate, the caller's credentials still can.
+          issue_stack_delete "$region" "$s" no-role
           printf "Removing %s (retry)... " "$(fit "$disp" "$(avail_for 37)")"
           if wait_stack_gone "$region" "$s"; then
             printf "%sok%s\n" "$c_grn" "$c_rst"
@@ -469,7 +662,7 @@ teardown_stacks_in_region() {
             if [ "${#retain_ids[@]}" -gt 0 ]; then
               warn "retaining un-deletable resources: ${retain_ids[*]}"
               aws cloudformation delete-stack --stack-name "$s" --region "$region" \
-                --role-arn "$DELETION_ROLE_ARN" --retain-resources "${retain_ids[@]}" >/dev/null 2>&1 || true
+                --retain-resources "${retain_ids[@]}" >/dev/null 2>&1 || true
               printf "Removing %s (retain)... " "$(fit "$disp" "$(avail_for 38)")"
               if wait_stack_gone "$region" "$s"; then
                 printf "%sok (retained %d)%s\n" "$c_dim" "${#retain_ids[@]}" "$c_rst"
@@ -925,6 +1118,7 @@ main() {
     step "IAM roles";  teardown_iam_roles
 
     cleanup_deletion_role
+    untrack_deletion_role_account "$acct"
     clear_creds
   done
 

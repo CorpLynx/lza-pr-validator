@@ -6,7 +6,8 @@ output (`cdk.out/*.template.json`).
 ## How Layer 4 works
 
 `scripts/validate-config-pr.sh` runs Layer 4 only when **both** are true:
-1. `cfn-guard` is available on PATH (installed by `buildspec.yml`), and
+1. `cfn-guard` is available on PATH (installed by `tooling/install-cfn-guard.sh`, which the
+   validation project's inline buildspec stages from the source bucket), and
 2. this `guard-rules/` directory exists in the configuration repo with `*.guard` files.
 
 If either is missing, Layer 4 is skipped with a notice — so the layer is fully

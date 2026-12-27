@@ -3,12 +3,14 @@ name: Validate LZA Configuration PR
 on:
   pull_request:
     branches: [main]
+    # Requirement 2.7. Configuration data only. `buildspec.yml` no longer exists — the
+    # project's buildspec is declared inline in lza-config-validator.yaml — and
+    # scripts/validate-config-pr.sh is fetched from the trusted tooling/ prefix rather
+    # than read out of the pull request, so neither can change what a build does.
     paths:
       - '**.yaml'
       - '**.yml'
       - '**.json'
-      - 'scripts/validate-config-pr.sh'
-      - 'buildspec.yml'
 
 # Auto-cancel in-progress runs for the same PR when new commits are pushed
 concurrency:
@@ -28,6 +30,38 @@ jobs:
       # CodeBuild project name. Defaults to the LZA-native name; override via secret
       # if you deployed with a custom AcceleratorPrefix.
       CODEBUILD_PROJECT: ${{ secrets.CODEBUILD_PROJECT || 'AWSAccelerator-ConfigValidator' }}
+      # Design D2 option B: every pull request uploads to this one fixed key. The CI
+      # identity's s3:PutObject is scoped to this exact object ARN, and the EventBridge
+      # rule's event pattern matches this exact key, so it must stay in step with
+      # `prs/pr-config.zip` in lza-config-validator.yaml.
+      PR_ZIP_KEY: prs/pr-config.zip
+      # Discovery window for the EventBridge-started build. S3 event delivery is not
+      # instantaneous, so the build does not exist the moment put-object returns.
+      BUILD_DISCOVERY_TIMEOUT: '300'
+      BUILD_DISCOVERY_INTERVAL: '5'
+      # Enough recent builds to cover the project's concurrent-build limit plus any that
+      # finished while this run was queued. BatchGetBuilds accepts at most 100 ids.
+      BUILD_DISCOVERY_PAGE_SIZE: '50'
+      # Requirement 16.2: the monitoring loop carries its own deadline. The CodeBuild
+      # project's TimeoutInMinutes is 20, so this sits deliberately above it — normally
+      # the build reports TIMED_OUT itself and this is the backstop for a build whose
+      # status stops advancing at all.
+      BUILD_MONITOR_TIMEOUT: '1500'
+      BUILD_MONITOR_INTERVAL: '10'
+      # Pages of log events drained per poll. Bounds GetLogEvents calls per iteration
+      # while still letting a chatty build catch up faster than one page per interval.
+      LOG_PAGES_PER_POLL: '20'
+      # Consecutive failures of a single AWS API tolerated before monitoring gives up
+      # and reports that it has no verdict. Counted per API, so a healthy poll of one
+      # cannot mask a permanent failure of the other. Transient throttling should not
+      # fail a run, and a persistent error must not be swallowed.
+      MONITOR_MAX_API_ERRORS: '3'
+      # Grace period after the build reaches a terminal state before the final log
+      # drain: the closing lines, including the ##LAYER markers, arrive slightly late.
+      LOG_FLUSH_DELAY: '5'
+      # Bounds on the untrusted build output rendered into the step summary.
+      SUMMARY_MAX_LINES: '80'
+      SUMMARY_MAX_LINE_CHARS: '500'
 
     steps:
       - name: Checkout PR Configuration Code
@@ -44,82 +78,574 @@ jobs:
         env:
           # Consumers leave this unset: the whole repo root (their config) is validated.
           # This tooling repo sets the repo variable PR_CONFIG_DIR=example-config so its
-          # sample config is assembled into a consumer-style layout (config at root +
-          # buildspec + scripts) and validated meaningfully.
+          # sample config is assembled into a consumer-style layout (config at root)
+          # and validated meaningfully.
           PR_CONFIG_DIR: ${{ vars.PR_CONFIG_DIR }}
         run: |
-          if [ -n "${PR_CONFIG_DIR}" ] && [ "${PR_CONFIG_DIR}" != "." ]; then
+          set -euo pipefail
+
+          # Requirement 2.6. The archive carries configuration data and nothing else.
+          # Everything the build executes — the buildspec, validate-config-pr.sh, and the
+          # guard rules — comes from the platform-team-managed tooling/ prefix in the
+          # source bucket. Shipping scripts/ alongside the config invited confusion about
+          # which copy actually runs, and it carried lza-uninstall.sh into a credentialed
+          # build environment for no reason. .github/ and docs/ are likewise not config.
+          #
+          # Patterns are anchored at the archive root, which is the only place these three
+          # directories exist in either this repo or a consumer's configuration repo.
+          # '*.git*' is unanchored and drops .git/ and the .git* metadata files wherever
+          # they sit.
+          EXCLUDES=('*.git*' '.github/*' 'scripts/*' 'docs/*')
+
+          if [ -n "${PR_CONFIG_DIR:-}" ] && [ "${PR_CONFIG_DIR}" != "." ]; then
+            # This repo's own dogfooding path: example-config/ holds no .github/, scripts/
+            # or docs/, so the assembled archive is exactly that directory's configuration
+            # promoted to the archive root — the same shape a consumer repo produces.
             echo "Assembling consumer-style layout from ${PR_CONFIG_DIR}/"
-            rm -rf /tmp/pr && mkdir -p /tmp/pr/scripts
+            rm -rf /tmp/pr && mkdir -p /tmp/pr
             cp -r "${PR_CONFIG_DIR}/." /tmp/pr/
-            cp buildspec.yml /tmp/pr/
-            cp scripts/*.sh /tmp/pr/scripts/
-            (cd /tmp/pr && zip -q -r "${GITHUB_WORKSPACE}/pr-config.zip" . -x "*.git*")
+            (cd /tmp/pr && zip -q -r "${GITHUB_WORKSPACE}/pr-config.zip" . -x "${EXCLUDES[@]}")
           else
-            zip -q -r pr-config.zip . -x "*.git*"
+            zip -q -r pr-config.zip . -x "${EXCLUDES[@]}"
           fi
+
+          # Asserted rather than assumed: an exclusion that silently stopped matching
+          # would reintroduce the confusion above, and the archive is small enough that
+          # reading it back costs nothing.
+          LEAKED=$(unzip -Z1 pr-config.zip | grep -E '^(\.github|scripts|docs)/' || true)
+          if [ -n "${LEAKED}" ]; then
+            echo "::error::pr-config.zip contains non-configuration paths:"
+            printf '%s\n' "${LEAKED}" | sed 's/^/  /'
+            exit 1
+          fi
+
+          echo "Archive contains $(unzip -Z1 pr-config.zip | wc -l | tr -d ' ') entries," \
+               "configuration only."
 
       - name: Upload PR Zip to S3
         id: upload
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          S3_KEY="prs/${{ github.event.pull_request.number }}/${{ github.sha }}.zip"
-          aws s3 cp pr-config.zip "s3://${{ env.S3_BUCKET }}/${S3_KEY}" --only-show-errors
-          echo "s3_location=${{ env.S3_BUCKET }}/${S3_KEY}" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          # `aws s3 cp` reports no version-id, and under design D2 option B the version-id is
+          # the only value that correlates this upload with the build EventBridge starts from
+          # it, so the low-level API is required. Server-side encryption is stated explicitly
+          # because the validation bucket policy denies uploads that omit it.
+          #
+          # PR number and commit SHA travel as object metadata: the key is identical for every
+          # pull request, so metadata is the only place human-facing correlation can live.
+          VERSION_ID=$(aws s3api put-object \
+            --bucket "${S3_BUCKET}" \
+            --key "${PR_ZIP_KEY}" \
+            --body pr-config.zip \
+            --server-side-encryption AES256 \
+            --metadata "pr=${PR_NUMBER},sha=${GITHUB_SHA}" \
+            --query VersionId --output text)
 
-      - name: Execute AWS CodeBuild Validation
-        id: codebuild
+          # 'None'/'null' means the bucket is not versioned. Nothing downstream can correlate
+          # a build without a version-id, so fail here rather than discover it later.
+          case "${VERSION_ID}" in
+            ''|None|null)
+              echo "::error::Upload to s3://${S3_BUCKET}/${PR_ZIP_KEY} returned no version-id." \
+                   "Confirm versioning is enabled on the validation bucket."
+              exit 1
+              ;;
+          esac
+
+          echo "version_id=${VERSION_ID}" >> "${GITHUB_OUTPUT}"
+          echo "s3_location=${S3_BUCKET}/${PR_ZIP_KEY}" >> "${GITHUB_OUTPUT}"
+          echo "Uploaded s3://${S3_BUCKET}/${PR_ZIP_KEY} (version ${VERSION_ID})"
+
+      # Requirement 3: the CI identity no longer holds codebuild:StartBuild. The upload above
+      # is the trigger; an EventBridge rule reacts to it and starts the build. This step finds
+      # the build that our upload produced.
+      - name: Discover EventBridge-Triggered Build
+        id: discover
+        env:
+          PR_ZIP_VERSION_ID: ${{ steps.upload.outputs.version_id }}
         run: |
-          BUILD_ID=$(aws codebuild start-build \
-            --project-name "${CODEBUILD_PROJECT}" \
-            --source-type-override S3 \
-            --source-location-override "${{ env.S3_BUCKET }}/prs/${{ github.event.pull_request.number }}/${{ github.sha }}.zip" \
-            --query 'build.id' --output text)
-          echo "build_id=${BUILD_ID}" >> $GITHUB_OUTPUT
-          echo "Started CodeBuild: ${BUILD_ID}"
+          set -euo pipefail
 
-          # Get log group/stream info
-          LOG_GROUP="/aws/codebuild/${CODEBUILD_PROJECT}"
-          LOG_STREAM=$(echo "${BUILD_ID}" | cut -d: -f2)
-          NEXT_TOKEN=""
+          echo "Waiting for a build carrying PR_ZIP_VERSION_ID=${PR_ZIP_VERSION_ID}" \
+               "(up to ${BUILD_DISCOVERY_TIMEOUT}s)"
 
-          # Poll until build completes, streaming logs
+          DEADLINE=$(( $(date +%s) + BUILD_DISCOVERY_TIMEOUT ))
+          BUILD_ID=''
+
           while true; do
-            STATUS=$(aws codebuild batch-get-builds --ids "${BUILD_ID}" --query 'builds[0].buildStatus' --output text)
+            IDS_JSON=$(aws codebuild list-builds-for-project \
+              --project-name "${CODEBUILD_PROJECT}" \
+              --sort-order DESCENDING \
+              --max-items "${BUILD_DISCOVERY_PAGE_SIZE}" \
+              --query 'ids' --output json)
 
-            # Stream available log events
-            if [ -z "${NEXT_TOKEN}" ]; then
-              LOG_OUTPUT=$(aws logs get-log-events \
-                --log-group-name "${LOG_GROUP}" \
-                --log-stream-name "${LOG_STREAM}" \
-                --start-from-head \
-                --output json 2>/dev/null || echo '{"events":[],"nextForwardToken":""}')
-            else
-              LOG_OUTPUT=$(aws logs get-log-events \
-                --log-group-name "${LOG_GROUP}" \
-                --log-stream-name "${LOG_STREAM}" \
-                --next-token "${NEXT_TOKEN}" \
-                --start-from-head \
-                --output json 2>/dev/null || echo '{"events":[],"nextForwardToken":""}')
-            fi
-
-            # Print new log lines
-            echo "${LOG_OUTPUT}" | jq -r '.events[].message // empty' 2>/dev/null | while IFS= read -r line; do
-              echo "  ${line}"
-            done
-
-            NEW_TOKEN=$(echo "${LOG_OUTPUT}" | jq -r '.nextForwardToken // empty' 2>/dev/null)
-            if [ -n "${NEW_TOKEN}" ]; then
-              NEXT_TOKEN="${NEW_TOKEN}"
-            fi
-
-            if [ "${STATUS}" != "IN_PROGRESS" ]; then
-              echo ""
-              echo "Build finished with status: ${STATUS}"
-              if [ "${STATUS}" != "SUCCEEDED" ]; then
-                echo "::error::CodeBuild validation failed with status: ${STATUS}"
-                exit 1
+            # Build ids are read back from AWS. Collect them into an array and re-check each
+            # against CodeBuild's id shape instead of word-splitting an unquoted expansion.
+            CANDIDATES=()
+            while IFS= read -r candidate; do
+              if printf '%s' "${candidate}" | grep -Eq '^[A-Za-z0-9_-]{2,255}:[0-9a-fA-F-]{36}$'; then
+                CANDIDATES+=("${candidate}")
               fi
+            done < <(printf '%s' "${IDS_JSON}" | jq -r '.[]?')
+
+            if [ "${#CANDIDATES[@]}" -gt 0 ]; then
+              BUILDS_JSON=$(aws codebuild batch-get-builds --ids "${CANDIDATES[@]}" --output json)
+
+              # Every pull request now writes the same key, so several builds can legitimately
+              # be in flight at once and the newest one is NOT necessarily ours. Scan the whole
+              # page for the build whose PR_ZIP_VERSION_ID equals the version-id our upload
+              # returned, and match on nothing else: reporting another PR's result would be
+              # worse than failing. Version-ids are unique per write, so a re-run on the same
+              # commit cannot collide with a stale build either.
+              BUILD_ID=$(printf '%s' "${BUILDS_JSON}" | jq -r --arg vid "${PR_ZIP_VERSION_ID}" '
+                [ .builds[]?
+                  | select(
+                      any(.environment.environmentVariables[]?;
+                          .name == "PR_ZIP_VERSION_ID" and .value == $vid)
+                    )
+                  | .id
+                ] | first // empty')
+            fi
+
+            if [ -n "${BUILD_ID}" ]; then
               break
             fi
-            sleep 10
+
+            if [ "$(date +%s)" -ge "${DEADLINE}" ]; then
+              echo "::error::No build referencing version ${PR_ZIP_VERSION_ID} appeared within" \
+                   "${BUILD_DISCOVERY_TIMEOUT}s. The archive uploaded, but nothing started a" \
+                   "build. Check that the <AcceleratorPrefix>-ConfigValidator-PrUpload" \
+                   "EventBridge rule is ENABLED, that EventBridge notifications are enabled on" \
+                   "the validation bucket, and that project ${CODEBUILD_PROJECT} has not hit" \
+                   "its concurrent-build or queue limit."
+              exit 1
+            fi
+
+            sleep "${BUILD_DISCOVERY_INTERVAL}"
           done
+
+          # Re-validate before the value is used to build log-stream names downstream.
+          if ! printf '%s' "${BUILD_ID}" | grep -Eq '^[A-Za-z0-9_-]{2,255}:[0-9a-fA-F-]{36}$'; then
+            echo "::error::Discovered build id has an unexpected shape; refusing to use it."
+            exit 1
+          fi
+
+          echo "build_id=${BUILD_ID}" >> "${GITHUB_OUTPUT}"
+          echo "Matched build: ${BUILD_ID}"
+
+      - name: Monitor AWS CodeBuild Validation
+        id: codebuild
+        env:
+          BUILD_ID: ${{ steps.discover.outputs.build_id }}
+        run: |
+          # Deliberately not `set -e`: every AWS call below is checked explicitly, so a
+          # real error is reported instead of being converted into an empty result. The
+          # previous version ended each call with `2>/dev/null || echo '{"events":[]}'`,
+          # which made an expired credential, a throttle, and a missing log group all
+          # look identical to "no new output".
+          set -uo pipefail
+
+          LOG_DIR="${RUNNER_TEMP:-/tmp}/lza-validation"
+          mkdir -p "${LOG_DIR}"
+          BUILD_LOG="${LOG_DIR}/build.log"
+          POLL_JSON="${LOG_DIR}/poll.json"
+          EVENTS_JSON="${LOG_DIR}/events.json"
+          CHUNK="${LOG_DIR}/chunk.txt"
+          AWS_ERR="${LOG_DIR}/aws.err"
+          : > "${BUILD_LOG}"
+
+          # Published for the summary step, which runs even when this step fails.
+          echo "build_log=${BUILD_LOG}" >> "${GITHUB_OUTPUT}"
+
+          NEXT_TOKEN=''
+          LOG_GROUP=''
+          LOG_STREAM=''
+          # One counter per API, not one shared counter. A single counter reset by
+          # whichever call happened to succeed most recently can never reach the
+          # threshold: batch-get-builds succeeds once per poll, so a permanent
+          # get-log-events failure (an AccessDenied on logs:GetLogEvents, say) would
+          # be reduced to a warning per iteration and the run would finish reporting
+          # a verdict it never actually read.
+          BUILD_API_ERRORS=0
+          LOG_API_ERRORS=0
+          STATUS='UNKNOWN'
+          DEADLINE=$(( $(date +%s) + BUILD_MONITOR_TIMEOUT ))
+
+          deadline_exceeded() {
+            [ "$(date +%s)" -ge "${DEADLINE}" ]
+          }
+
+          # True when the argument is a plausible CloudWatch Logs group or stream name:
+          # non-empty, within the 512-character service limit, and drawn only from the
+          # characters those names may contain. Length is checked with ${#1} rather than
+          # a regex interval, because a bounded-repetition pattern above 255 exceeds
+          # RE_DUP_MAX in some greps, and a grep that errors out would make every name
+          # look malformed.
+          log_name_ok() {
+            case "$1" in '') return 1 ;; esac
+            [ "${#1}" -le 512 ] || return 1
+            ! printf '%s' "$1" | LC_ALL=C grep -q '[^A-Za-z0-9._/#-]'
+          }
+
+          # Writes one page of events to the build log and to the job output. Nothing
+          # here runs in a subshell: the old `... | while IFS= read -r line` put the
+          # loop in one, so the token it advanced was discarded on every iteration and
+          # the stream was re-read from the head each poll (Requirement 16.6).
+          emit_events() {
+            jq -r '.events[]? | (.message // empty) | sub("\n$"; "")' "${EVENTS_JSON}" \
+              | tr -d '\000-\010\013\014\016-\037' > "${CHUNK}"
+            if [ ! -s "${CHUNK}" ]; then
+              return 0
+            fi
+            cat "${CHUNK}" >> "${BUILD_LOG}"
+            # Build output is derived from pull request content. A line starting with
+            # '::' would be read by the runner as a workflow command, so it is
+            # bracketed and displayed as data.
+            sed -e 's/^::/[::]/' -e 's/^/  /' "${CHUNK}"
+          }
+
+          # Reads forward from NEXT_TOKEN only, never from the head. Returns non-zero
+          # only when the API has failed MONITOR_MAX_API_ERRORS times in a row.
+          drain_logs() {
+            if [ -z "${LOG_GROUP}" ] || [ -z "${LOG_STREAM}" ]; then
+              return 0
+            fi
+            local page=0
+            local rc=0
+            local new_token=''
+            local -a cmd
+            while [ "${page}" -lt "${LOG_PAGES_PER_POLL}" ]; do
+              page=$(( page + 1 ))
+              # One call site, assembled as an argv array. The only difference between
+              # the first page and the rest is the cursor, and duplicating the whole
+              # invocation to express that is how the two branches previously drifted.
+              cmd=(aws logs get-log-events
+                   --log-group-name "${LOG_GROUP}"
+                   --log-stream-name "${LOG_STREAM}"
+                   --start-from-head
+                   --output json)
+              if [ -n "${NEXT_TOKEN}" ]; then
+                cmd+=(--next-token "${NEXT_TOKEN}")
+              fi
+              "${cmd[@]}" > "${EVENTS_JSON}" 2> "${AWS_ERR}"
+              rc=$?
+
+              if [ "${rc}" -ne 0 ]; then
+                # The stream is created by the build's first log event, so a missing
+                # stream during the first polls is expected, not an error.
+                if grep -q 'ResourceNotFoundException' "${AWS_ERR}"; then
+                  return 0
+                fi
+                LOG_API_ERRORS=$(( LOG_API_ERRORS + 1 ))
+                echo "::warning::get-log-events failed" \
+                     "(${LOG_API_ERRORS}/${MONITOR_MAX_API_ERRORS}):" \
+                     "$(tr -d '\000-\037' < "${AWS_ERR}" | cut -c1-300)"
+                if [ "${LOG_API_ERRORS}" -ge "${MONITOR_MAX_API_ERRORS}" ]; then
+                  return 1
+                fi
+                return 0
+              fi
+
+              LOG_API_ERRORS=0
+              emit_events
+
+              new_token=$(jq -r '.nextForwardToken // empty' "${EVENTS_JSON}")
+              # CloudWatch Logs hands back the token it was given once the stream is
+              # exhausted, so an unchanged token means "nothing further for now". A
+              # token that moves means there is more to read, and the loop keeps
+              # paginating within this poll rather than waiting an interval per page.
+              if [ -z "${new_token}" ] || [ "${new_token}" = "${NEXT_TOKEN}" ]; then
+                return 0
+              fi
+              NEXT_TOKEN="${new_token}"
+            done
+            return 0
+          }
+
+          echo "Monitoring CodeBuild ${BUILD_ID}"
+          echo "Monitor deadline: ${BUILD_MONITOR_TIMEOUT}s"
+
+          while true; do
+            if aws codebuild batch-get-builds --ids "${BUILD_ID}" --output json \
+                 > "${POLL_JSON}" 2> "${AWS_ERR}"; then
+              BUILD_API_ERRORS=0
+            else
+              BUILD_API_ERRORS=$(( BUILD_API_ERRORS + 1 ))
+              echo "::warning::batch-get-builds failed" \
+                   "(${BUILD_API_ERRORS}/${MONITOR_MAX_API_ERRORS}):" \
+                   "$(tr -d '\000-\037' < "${AWS_ERR}" | cut -c1-300)"
+              if [ "${BUILD_API_ERRORS}" -ge "${MONITOR_MAX_API_ERRORS}" ]; then
+                STATUS='MONITOR_API_ERROR'
+                break
+              fi
+              if deadline_exceeded; then
+                STATUS='MONITOR_TIMEOUT'
+                break
+              fi
+              sleep "${BUILD_MONITOR_INTERVAL}"
+              continue
+            fi
+
+            STATUS=$(jq -r '.builds[0].buildStatus // "UNKNOWN"' "${POLL_JSON}")
+
+            if [ -z "${LOG_GROUP}" ]; then
+              # The log location is read from the build itself rather than assembled
+              # from a name this workflow guesses, so the template's explicit
+              # AWS::Logs::LogGroup needed no change here. The CODEBUILD_PROJECT-derived
+              # value stays only as a fallback for a build that has not reported its
+              # logs configuration yet, and it is the one place the two remain coupled:
+              # it holds because the template names the group
+              # /aws/codebuild/<project-name>, matching what CodeBuild would have
+              # created. If that LogGroupName is ever changed, this fallback and the
+              # CI identity's logs:GetLogEvents grant both have to change with it.
+              CANDIDATE_GROUP=$(jq -r '.builds[0].logs.groupName // empty' "${POLL_JSON}")
+              CANDIDATE_STREAM=$(jq -r '.builds[0].logs.streamName // empty' "${POLL_JSON}")
+              if [ -z "${CANDIDATE_GROUP}" ]; then
+                CANDIDATE_GROUP="/aws/codebuild/${CODEBUILD_PROJECT}"
+              fi
+              if [ -z "${CANDIDATE_STREAM}" ]; then
+                CANDIDATE_STREAM="${BUILD_ID#*:}"
+              fi
+              # Shape-checked before either value becomes an API argument.
+              if log_name_ok "${CANDIDATE_GROUP}" && log_name_ok "${CANDIDATE_STREAM}"; then
+                LOG_GROUP="${CANDIDATE_GROUP}"
+                LOG_STREAM="${CANDIDATE_STREAM}"
+                echo "Streaming ${LOG_GROUP} :: ${LOG_STREAM}"
+              else
+                echo "::error::CodeBuild reported a log location with an unexpected" \
+                     "shape; refusing to use it."
+                STATUS='MONITOR_ERROR'
+                break
+              fi
+            fi
+
+            if ! drain_logs; then
+              STATUS='MONITOR_API_ERROR'
+              break
+            fi
+
+            if [ "${STATUS}" != 'IN_PROGRESS' ]; then
+              break
+            fi
+
+            if deadline_exceeded; then
+              STATUS='MONITOR_TIMEOUT'
+              break
+            fi
+
+            sleep "${BUILD_MONITOR_INTERVAL}"
+          done
+
+          # One last read once the build has settled: the closing lines, including the
+          # ##LAYER markers the summary is built from, can land after the final status.
+          case "${STATUS}" in
+            MONITOR_API_ERROR|MONITOR_ERROR) ;;
+            *)
+              sleep "${LOG_FLUSH_DELAY}"
+              drain_logs || true
+              ;;
+          esac
+
+          echo "status=${STATUS}" >> "${GITHUB_OUTPUT}"
+          echo ""
+
+          case "${STATUS}" in
+            SUCCEEDED)
+              echo "Build finished with status: SUCCEEDED"
+              ;;
+            MONITOR_TIMEOUT)
+              echo "::error::Build ${BUILD_ID} had not finished after" \
+                   "${BUILD_MONITOR_TIMEOUT}s of monitoring. The build itself may still" \
+                   "be running: the project's own TimeoutInMinutes governs it, and this" \
+                   "deadline only bounds the runner. Check the build in the CodeBuild" \
+                   "console before re-running."
+              exit 1
+              ;;
+            MONITOR_API_ERROR|MONITOR_ERROR)
+              echo "::error::Monitoring of ${BUILD_ID} stopped early, so this result is" \
+                   "not a validation verdict. See the warnings above."
+              exit 1
+              ;;
+            *)
+              echo "::error::CodeBuild validation failed with status: ${STATUS}"
+              exit 1
+              ;;
+          esac
+
+      # Requirements 16.3 and 16.4. Runs even when monitoring failed, so a reviewer
+      # gets the per-layer table and the failing layer's output without opening the
+      # CodeBuild console.
+      - name: Publish Validation Summary
+        if: always()
+        env:
+          BUILD_ID: ${{ steps.discover.outputs.build_id }}
+          BUILD_STATUS: ${{ steps.codebuild.outputs.status }}
+          BUILD_LOG: ${{ steps.codebuild.outputs.build_log }}
+          UPLOAD_VERSION_ID: ${{ steps.upload.outputs.version_id }}
+          UPLOAD_S3_LOCATION: ${{ steps.upload.outputs.s3_location }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -uo pipefail
+
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+          WORK="${RUNNER_TEMP:-/tmp}/lza-summary"
+          mkdir -p "${WORK}"
+          LAYER_ROWS="${WORK}/layer-rows.md"
+          FAIL_OUT="${WORK}/layer-fail.md"
+          : > "${LAYER_ROWS}"
+          : > "${FAIL_OUT}"
+
+          # Everything rendered below is display text. Each value is stripped to an
+          # allow-list and length-bounded, then passed to printf as an *argument* —
+          # never as a format string, never into a command, an eval, or an AWS API
+          # argument.
+          sanitize() {
+            printf '%s' "$1" | tr -cd "$2" | cut -c"1-$3"
+          }
+
+          B_ID=$(sanitize "${BUILD_ID}" 'A-Za-z0-9:_-' 300)
+          VID=$(sanitize "${UPLOAD_VERSION_ID}" 'A-Za-z0-9._-' 1024)
+          S3LOC=$(sanitize "${UPLOAD_S3_LOCATION}" 'A-Za-z0-9._/-' 300)
+          GH_PR=$(sanitize "${PR_NUMBER}" '0-9' 12)
+          GH_SHA=$(sanitize "${GITHUB_SHA}" 'A-Za-z0-9' 40)
+          STATUS=$(sanitize "${BUILD_STATUS}" 'A-Za-z_' 32)
+          if [ -z "${STATUS}" ]; then
+            STATUS='NOT_REACHED'
+          fi
+
+          HAVE_LOG=false
+          if [ -n "${BUILD_LOG}" ] && [ -f "${BUILD_LOG}" ]; then
+            HAVE_LOG=true
+          fi
+
+          # The build echoes the pull request number and commit SHA it read from the S3
+          # object's user metadata. Under design D2 option B every pull request writes
+          # the same key, so that metadata is the only per-run label the object carries
+          # — and it is written by whoever uploaded the archive, so it is untrusted.
+          # It is read out of the log, stripped to an allow-list, bounded, and printed.
+          BUILD_PR='not reported'
+          BUILD_SHA='not reported'
+          if [ "${HAVE_LOG}" = true ]; then
+            SUB_LINE=$(grep -m1 -E '^Submission: PR ' "${BUILD_LOG}" | cut -c1-400 || true)
+            if [ -n "${SUB_LINE}" ]; then
+              RAW_PR=$(printf '%s' "${SUB_LINE}" \
+                | sed -n 's/^Submission: PR \([^,]*\),.*$/\1/p')
+              RAW_SHA=$(printf '%s' "${SUB_LINE}" \
+                | sed -n 's/^Submission: PR [^,]*, commit \([^ ]*\).*$/\1/p')
+              BUILD_PR=$(sanitize "${RAW_PR}" 'A-Za-z0-9._-' 16)
+              BUILD_SHA=$(sanitize "${RAW_SHA}" 'A-Za-z0-9' 40)
+              if [ -z "${BUILD_PR}" ]; then
+                BUILD_PR='unparsed'
+              fi
+              if [ -z "${BUILD_SHA}" ]; then
+                BUILD_SHA='unparsed'
+              fi
+            fi
+          fi
+
+          {
+            printf '## LZA configuration validation\n\n'
+            printf '| Field | Value |\n|---|---|\n'
+            printf '| Result | **%s** |\n' "${STATUS}"
+            printf '| CodeBuild build | `%s` |\n' "${B_ID:-not discovered}"
+            printf '| Object | `s3://%s` |\n' "${S3LOC:-unknown}"
+            printf '| Object version id | `%s` |\n' "${VID:-unknown}"
+            printf '| PR / commit (this run) | %s / `%s` |\n' \
+              "${GH_PR:-unknown}" "${GH_SHA:-unknown}"
+            printf '| PR / commit echoed by the build | %s / `%s` |\n' \
+              "${BUILD_PR}" "${BUILD_SHA}"
+            printf '\n'
+            printf 'Every pull request uploads to the same S3 key, so the version id is what\n'
+            printf 'identifies this run and what the build was correlated on. The last row is\n'
+            printf 'the pull request number and commit the build read back from the object'
+            printf ' metadata: self-reported by the uploader and shown as data only.\n\n'
+          } >> "${SUMMARY}"
+
+          if [ "${BUILD_PR}" != 'not reported' ] && [ "${BUILD_PR}" != 'unparsed' ]; then
+            if [ "${BUILD_PR}" != "${GH_PR}" ] || [ "${BUILD_SHA}" != "${GH_SHA}" ]; then
+              {
+                printf '> The build echoed a different PR/commit than this run uploaded.\n'
+                printf '> The version id correlation still holds, so investigate the object\n'
+                printf '> metadata rather than the result.\n\n'
+              } >> "${SUMMARY}"
+            fi
+          fi
+
+          if [ "${HAVE_LOG}" != true ]; then
+            printf '_No build log was captured: this run did not reach the monitoring step._\n' \
+              >> "${SUMMARY}"
+            exit 0
+          fi
+
+          # Splits the streamed log on the `##LAYER|<n>|<name>|<status>|<seconds>`
+          # markers the validation script emits (design D5). Fields are sanitized here
+          # too: the log is untrusted, and an unfiltered '|' would break the table.
+          awk -v maxlines="${SUMMARY_MAX_LINES}" \
+              -v maxchars="${SUMMARY_MAX_LINE_CHARS}" \
+              -v rows="${LAYER_ROWS}" \
+              -v fails="${FAIL_OUT}" '
+            function clean(s, deny, max) { gsub(deny, "", s); return substr(s, 1, max) }
+            /^[ \t]*##LAYER[|]/ {
+              line = $0
+              sub(/^[ \t]*/, "", line)
+              split(line, f, "|")
+              num  = clean(f[2], "[^0-9]", 4)
+              name = clean(f[3], "[^A-Za-z0-9 ._-]", 48)
+              st   = toupper(clean(f[4], "[^A-Za-z_]", 16))
+              secs = clean(f[5], "[^0-9.]", 8)
+              if (num == "")  { num = "?" }
+              if (name == "") { name = "unnamed" }
+              if (st == "")   { st = "UNKNOWN" }
+              printf("| %s | %s | %s | %s |\n", num, name, st,
+                     (secs == "" ? "-" : secs "s")) >> rows
+              if (st ~ /FAIL/) {
+                nfail++
+                if (nfail <= 4) {
+                  printf("\n**Layer %s (%s) output**\n\n", num, name) >> fails
+                  start = (nbuf > maxlines) ? nbuf - maxlines + 1 : 1
+                  # Four-space indentation rather than a fenced block: untrusted text
+                  # cannot close an indented code block the way it could close a fence.
+                  for (i = start; i <= nbuf; i++) {
+                    printf("    %s\n", substr(buf[i], 1, maxchars)) >> fails
+                  }
+                }
+              }
+              nbuf = 0
+              delete buf
+              next
+            }
+            {
+              buf[++nbuf] = $0
+              if (nbuf > maxlines) { delete buf[nbuf - maxlines] }
+            }
+          ' "${BUILD_LOG}"
+
+          {
+            printf '### Validation layers\n\n'
+            if [ -s "${LAYER_ROWS}" ]; then
+              printf '| # | Layer | Result | Duration |\n|---|---|---|---|\n'
+              cat "${LAYER_ROWS}"
+            else
+              printf '_No `##LAYER` markers were found in the build log, so per-layer\n'
+              printf 'results are unavailable for this run._\n'
+            fi
+            printf '\n'
+          } >> "${SUMMARY}"
+
+          if [ -s "${FAIL_OUT}" ]; then
+            {
+              printf '### Failing layer output\n'
+              cat "${FAIL_OUT}"
+              printf '\n'
+            } >> "${SUMMARY}"
+          elif [ "${STATUS}" != 'SUCCEEDED' ]; then
+            # No marker identified a failing layer, so fall back to the log tail.
+            {
+              printf '### Build log (last %s lines)\n\n' "${SUMMARY_MAX_LINES}"
+              tail -n "${SUMMARY_MAX_LINES}" "${BUILD_LOG}" \
+                | cut -c"1-${SUMMARY_MAX_LINE_CHARS}" \
+                | sed 's/^/    /'
+              printf '\n'
+            } >> "${SUMMARY}"
+          fi
